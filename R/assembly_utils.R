@@ -132,6 +132,12 @@ get_perturbation_effects <- function(ccm, interval_col = "timepoint", newdata = 
 #'   computation. Default is 10.
 #' @param ftol_rel Numeric. The relative tolerance for optimization. Default is
 #'   1e-06.
+#' @param stratified_bootstrap Logical. Draw each bootstrap resample within
+#'   every knockout-by-stage cell (`bootstrap_strata = c("knockout",
+#'   interval_col)` in `hooke::new_cell_count_model()`, hooke >= 0.0.8), so no
+#'   resample lacks a stage's knockout or control embryos and the covariance
+#'   standard errors stay defined at every stage (hooke#65). Default FALSE:
+#'   Hooke's unstratified bootstrap, as before.
 #'
 #' @return A fitted genotype CCM object with additional metadata and model
 #'   information.
@@ -175,8 +181,13 @@ fit_genotype_ccm <- function(genotype,
                              backend = "nlopt",
                              sparsity_factor = 0.01,
                              num_bootstraps = 10,
-                             ftol_rel = 1e-06) {
+                             ftol_rel = 1e-06,
+                             stratified_bootstrap = FALSE) {
   message(paste("Fitting knockout model for", genotype))
+  if (stratified_bootstrap && !"bootstrap_strata" %in% names(formals(hooke::new_cell_count_model))) {
+    stop("stratified_bootstrap = TRUE needs hooke >= 0.0.8 (bootstrap_strata); installed hooke is ",
+         as.character(utils::packageVersion("hooke")), call. = FALSE)
+  }
   # subset_ccs = ccs[,colData(ccs)$gene_target == genotype | colData(ccs)$gene_target %in% ctrl_ids]
 
   if (is.null(batch_col)) {
@@ -293,7 +304,7 @@ fit_genotype_ccm <- function(genotype,
     wt_prior_allowlist <- NULL
   }
 
-  genotype_ccm <- suppressMessages(suppressWarnings(new_cell_count_model(subset_ccs,
+  ccm_args <- list(subset_ccs,
     main_model_formula_str = main_model_formula_str,
     # main_model_formula_str = "~ splines::ns(timepoint, knots=c(24, 30, 36)) + knockout",
     # main_model_formula_str = "~ as.factor(timepoint) + knockout",
@@ -309,7 +320,10 @@ fit_genotype_ccm <- function(genotype,
     backend = backend,
     ftol_rel = ftol_rel,
     verbose = FALSE
-  )))
+  )
+  # Passed only when asked for: older hooke would hand an unknown argument on to PLNmodels.
+  if (stratified_bootstrap) ccm_args$bootstrap_strata <- c("knockout", interval_col)
+  genotype_ccm <- suppressMessages(suppressWarnings(do.call(new_cell_count_model, ccm_args)))
   # FIXME: we should maybe be pulling out the sparsity_factor used for the WT prior model and using that here rather
   # than hardcoding?
   genotype_ccm <- select_model(genotype_ccm, sparsity_factor = sparsity_factor)

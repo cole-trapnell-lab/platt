@@ -26,7 +26,8 @@ fit_genotype_ccm(
   backend = "nlopt",
   sparsity_factor = 0.01,
   num_bootstraps = 10,
-  ftol_rel = 1e-06
+  ftol_rel = 1e-06,
+  stratified_bootstrap = FALSE
 )
 }
 \arguments{
@@ -90,6 +91,13 @@ computation. Default is 10.}
 
 \item{ftol_rel}{Numeric. The relative tolerance for optimization. Default is
 1e-06.}
+
+\item{stratified_bootstrap}{Logical. Draw each bootstrap resample within
+every knockout-by-stage cell (\code{bootstrap_strata = c("knockout",
+interval_col)} in \code{hooke::new_cell_count_model()}, hooke >= 0.0.8), so no
+resample lacks a stage's knockout or control embryos and the covariance
+standard errors stay defined at every stage (hooke#65). Default FALSE:
+Hooke's unstratified bootstrap, as before.}
 }
 \value{
 A fitted genotype CCM object with additional metadata and model
