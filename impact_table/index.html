@@ -1,0 +1,1299 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+      
+        <meta name="author" content="Maddy Duran">
+      
+      
+        <link rel="canonical" href="https://cole-trapnell-lab.github.io/platt/impact_table/">
+      
+      
+        <link rel="prev" href="../phenotyping/">
+      
+      
+        <link rel="next" href="../plotting/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>Reading the Impact Table - Platt</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../stylesheets/extra.css">
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="trapnell" data-md-color-primary="indigo" data-md-color-accent="teal">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#reading-the-impact-table" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href=".." title="Platt" class="md-header__button md-logo" aria-label="Platt" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Platt
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Reading the Impact Table
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+    
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/cole-trapnell-lab/platt" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    GitHub
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+  
+
+<nav class="md-nav md-nav--primary md-nav--integrated" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href=".." title="Platt" class="md-nav__button md-logo" aria-label="Platt" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Platt
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/cole-trapnell-lab/platt" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    GitHub
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href=".." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../install/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../kinetics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Kinetics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../graphs/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Graphs
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../wt_degs/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference DEGs
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../perturbation_degs/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Perturbation DEGs
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../enrichment/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Functional Enrichment
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../phenotyping/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Phenotyping
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reading the Impact Table
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reading the Impact Table
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#where-each-call-comes-from" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Where each call comes from
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#columns-at-a-glance" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Columns at a glance
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Columns at a glance">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#core-columns" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Core columns
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#supporting-columns" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Supporting columns
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#abundance-abundance_code-and-abundance_severity" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Abundance: abundance_code and abundance_severity
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#identity-identity_label" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Identity: identity_label
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#fitness-fitness_label" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fitness: fitness_label
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#reading-a-row" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Reading a row
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#using-the-table-in-r" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Using the table in R
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#caveats-before-you-draw-conclusions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Caveats before you draw conclusions
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plotting/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plotting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../background/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Background
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../reference/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="reading-the-impact-table">Reading the impact table</h1>
+<p>The <strong>impact table</strong> is Platt's per-cell-type summary of what a perturbation did. Each row is one cell type, and each row answers three separate questions:</p>
+<table>
+<thead>
+<tr>
+<th>Axis</th>
+<th>Question</th>
+<th>Column</th>
+<th>Codes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Abundance</strong></td>
+<td>Are there more or fewer of these cells than in controls?</td>
+<td><code>abundance_code</code></td>
+<td><code>A0</code>–<code>A3</code>, <code>AU</code>, <code>AN</code></td>
+</tr>
+<tr>
+<td><strong>Identity</strong></td>
+<td>Are the cells that remain still transcriptionally <em>themselves</em>?</td>
+<td><code>identity_label</code></td>
+<td><code>I0</code>–<code>I4</code></td>
+</tr>
+<tr>
+<td><strong>Fitness</strong></td>
+<td>Are those cells healthy (dividing, surviving, unstressed)?</td>
+<td><code>fitness_label</code></td>
+<td><code>F0</code>–<code>F4</code></td>
+</tr>
+</tbody>
+</table>
+<p>The three axes are independent. A cell type can be present in normal numbers and still be misspecified (<code>A0</code> + <code>I4</code>), or be depleted while the cells that remain look entirely normal (<code>A2</code> + <code>I0</code> + <code>F0</code>). Reading one axis on its own misses most of the phenotype.</p>
+<p>Every call is written as a short code followed by its meaning, such as <code>"A2 Depletion"</code> or <code>"I1 Maturation delay"</code>. The letter gives the axis, the number gives the category, and the words are there so the table can be read without a legend.</p>
+<p><em>This page explains what each column means and how the calls are made. To build a table, see <a href="https://cole-trapnell-lab.github.io/platt/phenotyping/">Phenotyping</a>.</em></p>
+<h2 id="where-each-call-comes-from">Where each call comes from</h2>
+<p>The three axes come from two different measurements:</p>
+<ul>
+<li><strong>Abundance</strong> comes from Hooke's differential-abundance test: the change in a cell type's abundance in perturbed embryos relative to controls, over the stages where that cell type is present. It counts cells and does not use gene expression.</li>
+<li><strong>Identity</strong> and <strong>fitness</strong> both come from the cell type's <strong>DEGs</strong> (perturbed vs. control, see <a href="https://cole-trapnell-lab.github.io/platt/perturbation_degs/">Perturbation DEGs</a>). Platt ranks the cell type's genes by their shrunken log fold change, down-weighting genes that the empirical-FDR step flags as likely artifacts. It then runs GSEA on that ranked list against two collections of gene sets:<ul>
+<li>for <strong>identity</strong>, the marker programs of the cell type itself and of its neighbours in the lineage graph (parents, descendants, and sibling fates);</li>
+<li>for <strong>fitness</strong>, curated proliferation, apoptosis, stress and senescence modules.</li>
+</ul>
+</li>
+</ul>
+<p>This split matters for interpretation. A cell type with few or no cells left often has no usable DEGs, so its identity and fitness calls default to "nothing detected". That means <em>untested</em>, not <em>normal</em> (see <a href="#caveats-before-you-draw-conclusions">Caveats</a>).</p>
+<h2 id="columns-at-a-glance">Columns at a glance</h2>
+<h3 id="core-columns">Core columns</h3>
+<p>Every impact table has these five columns, and they are all that <code>impact_to_phenos()</code> and <code>plot_phenotypes_from_impact()</code> require:</p>
+<table>
+<thead>
+<tr>
+<th>Column</th>
+<th>Type</th>
+<th>What it holds</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>cell_type</code></td>
+<td>character</td>
+<td>The cell state (a node name in your <code>cell_state_graph</code>).</td>
+</tr>
+<tr>
+<td><code>abundance_code</code></td>
+<td>character</td>
+<td>The abundance call; see <a href="#abundance-abundance_code-and-abundance_severity">Abundance</a>.</td>
+</tr>
+<tr>
+<td><code>abundance_severity</code></td>
+<td>character</td>
+<td>Size of the abundance change: <code>none</code>, <code>mild</code>, <code>moderate</code> or <code>severe</code>.</td>
+</tr>
+<tr>
+<td><code>identity_label</code></td>
+<td>character</td>
+<td>The identity call; see <a href="#identity-identity_label">Identity</a>.</td>
+</tr>
+<tr>
+<td><code>fitness_label</code></td>
+<td>character</td>
+<td>One or more fitness calls, joined with <code>"; "</code>; see <a href="#fitness-fitness_label">Fitness</a>.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="supporting-columns">Supporting columns</h3>
+<p><code>summarize_impact_in_lineage_context()</code> also returns the evidence behind each call. You'll want these when a call surprises you:</p>
+<table>
+<thead>
+<tr>
+<th>Column</th>
+<th>What it holds</th>
+<th>How to use it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>abundance</code></td>
+<td>Same as <code>abundance_code</code>, or, when no abundance phenotype table was supplied, a plain-language fallback (<code>depleted</code>, <code>enriched</code>, <code>no_change</code>, <code>unknown (underpowered)</code>) computed from <code>dact_results</code>.</td>
+<td>Use <code>abundance_code</code> when it is present.</td>
+</tr>
+<tr>
+<td><code>fitness_severity</code></td>
+<td><code>none</code>, <code>mild</code>, <code>moderate</code> or <code>severe</code> for each fitness label, in the same order.</td>
+<td>Tells you how strong each fitness call is.</td>
+</tr>
+<tr>
+<td><code>fitness_evidence</code></td>
+<td>The gene-set statistics behind each fitness label, e.g. <code>Apoptosis NES=2.31 q=0.004</code>.</td>
+<td>Check which module fired and how strongly.</td>
+</tr>
+<tr>
+<td><code>identity_evidence</code></td>
+<td>Which marker programs drove the identity call, e.g. <code>Upregulated parent/progenitor sets: ...</code>.</td>
+<td>Tells you <em>which</em> neighbouring state the cells look like.</td>
+</tr>
+<tr>
+<td><code>degs</code></td>
+<td>List-column: this cell type's significant DEGs (perturbed vs. control).</td>
+<td><code>tidyr::unnest()</code> it to see the genes behind the call.</td>
+</tr>
+<tr>
+<td><code>goi_line</code></td>
+<td>Readable list of the significant DEGs, regulators (<code>genes_of_interest</code>) first, with arrows for direction.</td>
+<td>Quick read of the key genes.</td>
+</tr>
+<tr>
+<td><code>has_regulator_goi</code></td>
+<td><code>TRUE</code> if any of your <code>genes_of_interest</code> is a significant DEG here.</td>
+<td>Flags cell types where a key regulator moved.</td>
+</tr>
+<tr>
+<td><code>pathways</code></td>
+<td>List-column: GO over-representation results (<code>fgsea::fora()</code>) for this cell type's DEGs, filtered to <code>padj &lt; 0.05</code>.</td>
+<td>Which biological processes the DEGs are concentrated in.</td>
+</tr>
+<tr>
+<td><code>summary</code></td>
+<td>A plain-text block combining every field above for this cell type.</td>
+<td>Paste-ready summary of one row.</td>
+</tr>
+<tr>
+<td><code>dact_grounding</code></td>
+<td>A cited literature expectation for this cell type, when <code>dact_expectations</code> was supplied; otherwise <code>""</code>.</td>
+<td>Compare what was observed with what was expected.</td>
+</tr>
+<tr>
+<td><code>context</code></td>
+<td>This cell type's summary plus its parents' summaries.</td>
+<td>Read a call in lineage context.</td>
+</tr>
+</tbody>
+</table>
+<p>When an <code>llm_fun</code> is supplied, four narrative columns (<code>llm_summary</code>, <code>lineage_context_summary</code>, <code>llm_disrupted_pathways</code>, <code>llm_other_dysregulated_genes</code>) are added as well. With the default <code>llm_fun = NULL</code> they are dropped.</p>
+<p>Cell types that the experiment could not capture, because they were never present above the abundance threshold during the perturbation window, are <strong>dropped from the table</strong>. A cell type missing from the table was never assessed. Its absence does not mean it was unaffected.</p>
+<h2 id="abundance-abundance_code-and-abundance_severity">Abundance: <code>abundance_code</code> and <code>abundance_severity</code></h2>
+<p><code>abundance_code</code> is based on <code>change_when_present</code>, the log-scale change in the cell type's abundance (perturbed vs. control) over the stages when it is present, together with its q-value and standard error.</p>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>Meaning</th>
+<th>Rule (defaults)</th>
+<th>How to read it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>A1 Expansion</code></td>
+<td>More cells than in controls</td>
+<td>change ≥ +0.5 and q &lt; 0.05</td>
+<td>A significant gain of at least ~1.65-fold.</td>
+</tr>
+<tr>
+<td><code>A2 Depletion</code></td>
+<td>Fewer cells than in controls</td>
+<td>change ≤ −0.5 and q &lt; 0.05</td>
+<td>A significant loss of at least ~1.65-fold.</td>
+</tr>
+<tr>
+<td><code>A3 Near-loss</code></td>
+<td>Almost no cells left</td>
+<td>change ≤ −2.0 and q &lt; 0.05</td>
+<td>A loss of ~7.4-fold or more (≥ ~86% fewer cells). The most severe loss call.</td>
+</tr>
+<tr>
+<td><code>A0 No change</code></td>
+<td><strong>Confidently</strong> unchanged</td>
+<td>not significant, |change| &lt; 0.5, <strong>and</strong> the test had the power to detect a 1.65-fold change</td>
+<td>A real negative result: a change of that size would have been detected.</td>
+</tr>
+<tr>
+<td><code>AU Undetermined</code></td>
+<td>Can't tell</td>
+<td>not significant, but the test lacked the power to rule out a 1.65-fold change, or the estimate itself was large</td>
+<td><strong>Not</strong> evidence of no change. Treat as missing data.</td>
+</tr>
+<tr>
+<td><code>AN Not assessed</code></td>
+<td>Not tested</td>
+<td>no usable estimate, a degenerate fit, or no cells observed at the relevant stages</td>
+<td>No information about this cell type.</td>
+</tr>
+<tr>
+<td><code>A4 Ectopic/extra state</code></td>
+<td>A state that should not be there</td>
+<td>reserved; Platt does not currently assign it</td>
+<td>Accepted by the plotting functions if you set it yourself.</td>
+</tr>
+</tbody>
+</table>
+<p>The most important distinction in this table is between <code>A0</code>, <code>AU</code> and <code>AN</code>. Only <code>A0</code> is a claim that nothing changed. <code>AU</code> and <code>AN</code> mean the data cannot answer the question. Never pool them as "unaffected".</p>
+<p><code>abundance_severity</code> grades the <strong>size</strong> of the change, not how harmful it is:</p>
+<table>
+<thead>
+<tr>
+<th>Severity</th>
+<th>Rule (defaults)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>none</code></td>
+<td>Not called (any of <code>A0</code>, <code>AU</code>, <code>AN</code>)</td>
+</tr>
+<tr>
+<td><code>mild</code></td>
+<td>|change| ≥ 0.5 and q &lt; 0.05 (the same threshold as being called at all)</td>
+</tr>
+<tr>
+<td><code>moderate</code></td>
+<td>|change| ≥ 1.0 and q &lt; 0.05 (~2.7-fold)</td>
+</tr>
+<tr>
+<td><code>severe</code></td>
+<td>|change| ≥ 2.0 and q &lt; 0.01 (~7.4-fold)</td>
+</tr>
+</tbody>
+</table>
+<p>Severity is unsigned, so an expansion can be <code>severe</code>. Read the direction from <code>abundance_code</code> and the size from <code>abundance_severity</code>.</p>
+<p><em>Platt's <code>develop</code> branch exports <code>LOSS_ABUNDANCE_CODES</code> (<code>A2</code>, <code>A3</code>), <code>GAIN_ABUNDANCE_CODES</code> (<code>A1</code>, <code>A4</code>) and <code>NON_CALLED_ABUNDANCE_CODES</code> (<code>A0</code>, <code>AU</code>, <code>AN</code>), so your code can test for "lost", "gained" or "not called" without retyping the strings.</em></p>
+<p><em>On <code>develop_refactor</code>, the branch that currently provides <code>summarize_impact_in_lineage_context()</code>, abundance uses an older two-state scheme: every non-significant cell type is coded <code>A0 No change</code> (there is no <code>AU</code> or <code>AN</code>), and calls use q &lt; 0.1 (q &lt; 0.01 for <code>A3</code>). An <code>A0</code> from that branch is not a powered negative result.</em></p>
+<h2 id="identity-identity_label">Identity: <code>identity_label</code></h2>
+<p>Identity asks whether the cells that are present are expressing the right program. Platt runs GSEA with the cell type's DEG ranking against marker gene sets for the cell type itself and for its lineage neighbours, and asks <em>whose</em> program went up or down. A gene set counts when NES ≥ 1.5 (or ≤ −1.5 for a loss) and adjusted p ≤ 0.05.</p>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th style="text-align: center;">Glyph</th>
+<th>Meaning</th>
+<th>What triggers it</th>
+<th>How to read it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>I0 Identity intact</code></td>
+<td style="text-align: center;"></td>
+<td>Program looks normal</td>
+<td>None of the patterns below</td>
+<td>The cells still look like themselves. Their own markers may even be up.</td>
+</tr>
+<tr>
+<td><code>I1 Maturation delay</code></td>
+<td style="text-align: center;"><code>&lt;&lt;</code></td>
+<td>Cells look younger than they should</td>
+<td><strong>Parent / progenitor</strong> marker sets are up</td>
+<td>The cells are stuck in, or slow to leave, a progenitor-like state.</td>
+</tr>
+<tr>
+<td><code>I2 Precocious maturation</code></td>
+<td style="text-align: center;"><code>&gt;&gt;</code></td>
+<td>Cells look older than they should</td>
+<td><strong>Descendant</strong> marker sets are up</td>
+<td>The cells are switching on later programs too early.</td>
+</tr>
+<tr>
+<td><code>I3 Program failure within identity</code></td>
+<td style="text-align: center;"><code>!!</code></td>
+<td>The cell type's own program is weakened</td>
+<td>The cell type's <strong>own</strong> marker sets are down, and no <code>I1</code>/<code>I2</code>/<code>I4</code> pattern was found</td>
+<td>The cells are in the right place in the lineage but are not fully executing their program (for example, effector or structural genes failing).</td>
+</tr>
+<tr>
+<td><code>I4 Fate switch / misspecification</code></td>
+<td style="text-align: center;"><code>&lt;&gt;</code></td>
+<td>Cells look like a different branch</td>
+<td><strong>Sibling / alternative-fate</strong> marker sets are up</td>
+<td>The cells are adopting some or all of a neighbouring fate.</td>
+</tr>
+<tr>
+<td><code>I5 Identity fragmentation</code></td>
+<td style="text-align: center;"></td>
+<td>Mixed or incoherent identity</td>
+<td>reserved; Platt does not currently assign it</td>
+<td>Accepted by the plotting functions if you set it yourself.</td>
+</tr>
+</tbody>
+</table>
+<p>Each cell type gets <strong>one</strong> identity label. If more than one of <code>I1</code>, <code>I2</code> and <code>I4</code> fires, the one with the strongest enrichment (highest NES) wins. <code>I3</code> is assigned only when none of those three fires. <code>identity_evidence</code> lists the gene sets behind the call, so for <code>I4</code> it tells you <em>which</em> alternative fate the cells resemble.</p>
+<h2 id="fitness-fitness_label">Fitness: <code>fitness_label</code></h2>
+<p>Fitness asks whether the cells are healthy. Platt runs GSEA with the cell type's DEG ranking against curated proliferation, apoptosis, stress and senescence modules. A module counts when |NES| ≥ 1.5 and adjusted p ≤ 0.05.</p>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>Meaning</th>
+<th>What triggers it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>F0 No significant phenotype</code></td>
+<td>No fitness signal</td>
+<td>None of the modules below enriched</td>
+</tr>
+<tr>
+<td><code>F1 Proliferation increase</code></td>
+<td>More cycling</td>
+<td>S-phase or G2/M modules up</td>
+</tr>
+<tr>
+<td><code>F1 Proliferation decrease</code></td>
+<td>Less cycling</td>
+<td>S-phase or G2/M modules down</td>
+</tr>
+<tr>
+<td><code>F1 Proliferation reprogrammed (mixed S/G2M)</code></td>
+<td>Cell cycle altered but not simply up or down</td>
+<td>One phase module up and the other down</td>
+</tr>
+<tr>
+<td><code>F2 Apoptosis activation</code></td>
+<td>Cells dying</td>
+<td>Apoptosis module up</td>
+</tr>
+<tr>
+<td><code>F3 Stress/toxicity (...)</code></td>
+<td>Stress response</td>
+<td>Any of the p53, ER stress (UPR_ER), oxidative stress, hypoxia or interferon modules up. The modules that fired are listed in the parentheses, strongest first.</td>
+</tr>
+<tr>
+<td><code>F4 Senescence/quiescence shift</code></td>
+<td>Exiting the cycle</td>
+<td>Senescence module up <strong>and</strong> proliferation down</td>
+</tr>
+</tbody>
+</table>
+<p>Unlike identity, fitness labels <strong>can co-occur</strong>: <code>"F1 Proliferation decrease; F2 Apoptosis activation"</code> is a single cell type that is dividing less and dying more. <code>fitness_severity</code> gives one severity per label, in the same order (<code>moderate</code> for NES ≥ 1.5, <code>severe</code> for NES ≥ 2.0), and <code>fitness_evidence</code> gives the statistics behind each one.</p>
+<h2 id="reading-a-row">Reading a row</h2>
+<p>Reading a row means combining the axes. Some common combinations:</p>
+<table>
+<thead>
+<tr>
+<th>Abundance</th>
+<th>Identity</th>
+<th>Fitness</th>
+<th>A reasonable reading</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>A2</code>/<code>A3</code></td>
+<td><code>I0</code></td>
+<td><code>F2</code></td>
+<td>Cells are being made but dying: a survival defect.</td>
+</tr>
+<tr>
+<td><code>A2</code>/<code>A3</code></td>
+<td><code>I0</code></td>
+<td><code>F1</code> decrease</td>
+<td>The progenitor pool is not expanding: a proliferation defect.</td>
+</tr>
+<tr>
+<td><code>A2</code>/<code>A3</code></td>
+<td><code>I1</code></td>
+<td>any</td>
+<td>Cells are failing to progress. Check whether the parent state is expanded (<code>A1</code>).</td>
+</tr>
+<tr>
+<td><code>A2</code></td>
+<td><code>I4</code></td>
+<td>any</td>
+<td>Cells are diverted to another fate. Check whether the sibling named in <code>identity_evidence</code> is expanded.</td>
+</tr>
+<tr>
+<td><code>A0</code></td>
+<td><code>I3</code></td>
+<td><code>F0</code></td>
+<td>The right number of cells, but they are not executing their program: a functional rather than a specification defect.</td>
+</tr>
+<tr>
+<td><code>A0</code></td>
+<td><code>I0</code></td>
+<td><code>F3</code></td>
+<td>Cells are present and specified but stressed. Possibly an early or non-autonomous effect.</td>
+</tr>
+<tr>
+<td><code>A3</code></td>
+<td><code>I0</code>, empty evidence</td>
+<td><code>F0</code> or <code>NA</code></td>
+<td>Probably too few cells to test identity or fitness. Treat identity and fitness as <strong>unknown</strong>, not normal.</td>
+</tr>
+<tr>
+<td><code>AU</code></td>
+<td>anything</td>
+<td>anything</td>
+<td>The abundance question is open. Read identity and fitness on their own.</td>
+</tr>
+</tbody>
+</table>
+<p>These readings are hypotheses to check. They are not conclusions: each one points to a follow-up (the evidence columns, the DEGs, the parent or sibling rows, or a kinetics plot).</p>
+<p>Three habits make the table much easier to read:</p>
+<ol>
+<li><strong>Read down the lineage, not row by row.</strong> A depleted cell type whose parent is also depleted may simply be inheriting that loss. <code>categorize_genetic_requirements()</code> (on the <a href="https://cole-trapnell-lab.github.io/platt/phenotyping/">Phenotyping</a> page) separates <em>direct</em> from <em>indirect</em> losses, and the graph plot shows the pattern at a glance.</li>
+<li><strong>Follow the identity evidence to its target.</strong> An <code>I1</code> points at a parent, and an <code>I4</code> points at a sibling. Look up that cell type's row: an <code>I4</code> call together with an <code>A1</code> sibling is much stronger evidence of a fate switch than either call alone.</li>
+<li><strong>Check whether the target gene is expressed there.</strong> A phenotype in a cell type that expresses the perturbed gene is a candidate direct effect. One in a non-expressing cell type is more likely non-autonomous.</li>
+</ol>
+<h2 id="using-the-table-in-r">Using the table in R</h2>
+<p>The impact table is an ordinary tibble, so standard <code>dplyr</code> works on it. A few patterns that come up often:</p>
+<p><strong>Find every cell type with a phenotype on any axis</strong></p>
+<pre><code>called_abundance = c(&quot;A1 Expansion&quot;, &quot;A2 Depletion&quot;, &quot;A3 Near-loss&quot;, &quot;A4 Ectopic/extra state&quot;)
+
+affected = tbx16_impact_table_auto %&gt;%
+  filter(abundance_code %in% called_abundance |
+         stringr::str_detect(identity_label, &quot;^I[1-5]&quot;) %in% TRUE |
+         stringr::str_detect(fitness_label,  &quot;F[1-4]&quot;)  %in% TRUE) %&gt;%
+  select(cell_type, abundance_code, abundance_severity, identity_label, fitness_label)
+</code></pre>
+<p><strong>Separate losses from gains, and real negatives from open questions</strong></p>
+<pre><code>tbx16_impact_table_auto %&gt;%
+  mutate(abundance_call = case_when(
+    abundance_code %in% c(&quot;A2 Depletion&quot;, &quot;A3 Near-loss&quot;)           ~ &quot;loss&quot;,
+    abundance_code %in% c(&quot;A1 Expansion&quot;, &quot;A4 Ectopic/extra state&quot;) ~ &quot;gain&quot;,
+    abundance_code == &quot;A0 No change&quot;                                ~ &quot;unchanged&quot;,
+    TRUE                                                            ~ &quot;unknown&quot;     # AU / AN
+  )) %&gt;%
+  count(abundance_call)
+</code></pre>
+<p><strong>Split multi-label fitness calls into one row per label</strong></p>
+<pre><code>tbx16_impact_table_auto %&gt;%
+  select(cell_type, fitness_label, fitness_severity) %&gt;%
+  tidyr::separate_rows(fitness_label, fitness_severity, sep = &quot;; &quot;) %&gt;%
+  filter(fitness_label != &quot;F0 No significant phenotype&quot;)
+</code></pre>
+<p><strong>See the evidence and genes behind one call</strong></p>
+<pre><code>row = tbx16_impact_table_auto %&gt;% filter(cell_type == &quot;fast-committed myocyte, pre-fusion&quot;)
+
+row$identity_evidence      # which marker programs moved
+row$fitness_evidence       # which fitness modules fired, with NES and q
+row$degs[[1]]              # the DEGs themselves
+row$pathways[[1]]          # enriched GO terms
+cat(row$summary)           # everything above in one readable block
+</code></pre>
+<p><strong>Draw it on the lineage</strong></p>
+<pre><code>plot_phenotypes_from_impact(muscle_state_graph, tbx16_impact_table_auto, show_node_labels = TRUE)
+</code></pre>
+<p>On the graph, each node's <strong>fill colour</strong> shows its single most important phenotype, in this priority order:</p>
+<table>
+<thead>
+<tr>
+<th>Node colour (legend label)</th>
+<th>Assigned when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Severe phenotype</td>
+<td>abundance is a loss (<code>A2</code>, <code>A3</code>)</td>
+</tr>
+<tr>
+<td>Medium phenotype</td>
+<td>otherwise, identity is not <code>I0</code></td>
+</tr>
+<tr>
+<td>Mild phenotype</td>
+<td>otherwise, abundance is a gain (<code>A1</code>, <code>A4</code>) or any fitness call fired</td>
+</tr>
+<tr>
+<td>No phenotype</td>
+<td>none of the above</td>
+</tr>
+<tr>
+<td>Not present (grey)</td>
+<td>the cell type was not present above threshold</td>
+</tr>
+</tbody>
+</table>
+<p>The identity call is also drawn as a <strong>glyph</strong> on the node (<code>&lt;&lt;</code>, <code>&gt;&gt;</code>, <code>!!</code>, <code>&lt;&gt;</code>), so a depleted node that is <em>also</em> misspecified shows both. Fitness calls do not get their own mark on the static plot. Read them from the table, or from the tooltips with <code>interactive = TRUE</code>.</p>
+<h2 id="caveats-before-you-draw-conclusions">Caveats before you draw conclusions</h2>
+<ul>
+<li><strong><code>I0</code> and <code>F0</code> with no evidence may mean "not tested".</strong> Identity and fitness need DEGs. When a cell type has none (common for <code>A3</code> near-loss states, where few cells remain), identity defaults to <code>I0 Identity intact</code> with empty <code>identity_evidence</code>, and fitness may be <code>NA</code>. Check the <code>degs</code> list-column before calling such a cell type normal.</li>
+<li><strong><code>AU</code> is not <code>A0</code>.</strong> An undetermined cell type might have changed. It might be rare, or its abundance might vary too much between embryos to measure.</li>
+<li><strong>Severity measures size, not harm.</strong> A <code>severe</code> expansion is as large a change as a <code>severe</code> depletion.</li>
+<li><strong>Missing rows were never assessed.</strong> Cell types that were not present above threshold during the perturbation window are dropped from the table.</li>
+<li><strong>Identity calls are only as good as the lineage graph.</strong> "Parent", "descendant" and "alternative fate" come from your <code>cell_state_graph</code>, so a missing or wrong edge changes which identity code fires.</li>
+<li><strong>Identity and fitness rankings depend on the empirical-FDR step.</strong> If that step did not run, the DEG ranking falls back to the raw shrunken log fold change, which lets low-expression artifacts through. The per-cell-type phenotype tables record which ranking was used in a <code>deg_ranking</code> column (<code>efdr_weighted</code> or <code>unweighted_lfc</code>). See <a href="https://cole-trapnell-lab.github.io/platt/perturbation_degs/">Perturbation DEGs</a>.</li>
+</ul>
+<p><em>For the functions that build and plot the table, see <a href="https://cole-trapnell-lab.github.io/platt/phenotyping/">Phenotyping</a> and the <a href="../reference/impact_to_phenos/"><code>impact_to_phenos()</code></a>, <a href="../reference/plot_phenotypes_from_impact/"><code>plot_phenotypes_from_impact()</code></a> and <a href="../reference/summarize_impact_in_lineage_context/"><code>summarize_impact_in_lineage_context()</code></a> reference pages.</em></p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      &copy 2025 <a href="https://github.com/cole-trapnell-lab"  target="_blank" rel="noopener">Cole Trapnell</a>
+
+    </div>
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["content.code.copy", "toc.integrate"], "search": "../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>
