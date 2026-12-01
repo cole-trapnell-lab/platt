@@ -9,6 +9,26 @@ ai_note_dirname <- function(x) {
   blogdown:::dash_filename(x)
 }
 
+# Load one cell type's precomputed sig_pathways.rds (Sulston's marker-specificity
+# fgsea output) from a directory laid out as <path>/<ai_note_dirname(ct)>/sig_pathways.rds.
+# Standalone so callers who only want the pathway restriction, not the markdown
+# background files, can use it through `sig_pathways_path`.
+load_sig_pathways_for_cell_type <- function(ct, sig_pathways_path) {
+  rds_path <- file.path(sig_pathways_path, ai_note_dirname(ct), "sig_pathways.rds")
+  if (fs::file_exists(rds_path)) {
+    tryCatch(
+      readRDS(rds_path),
+      error = function(e) {
+        message(paste("Error loading sig_pathways.rds for", ct, ":", e$message))
+        return(NULL)
+      }
+    )
+  } else {
+    message(paste("No sig_pathways.rds file found for cell type", ct))
+    return(NULL)
+  }
+}
+
 load_ai_precompute_for_cell_types <- function(cell_types, ai_notes_path = "../../../ai_notes/cell_types/") {
   breakFun <- function(x) {
     if (nchar(x) == 0) {
@@ -32,23 +52,6 @@ load_ai_precompute_for_cell_types <- function(cell_types, ai_notes_path = "../..
     }
   }
 
-  # Load sig_pathways.rds for each cell type
-  read_sig_pathways <- function(ct, ai_notes_path) {
-    rds_path <- file.path(ai_notes_path, ai_note_dirname(ct), "sig_pathways.rds")
-    if (fs::file_exists(rds_path)) {
-      tryCatch(
-        readRDS(rds_path),
-        error = function(e) {
-          message(paste("Error loading sig_pathways.rds for", ct, ":", e$message))
-          return(NULL)
-        }
-      )
-    } else {
-      message(paste("No sig_pathways.rds file found for cell type", ct))
-      return(NULL)
-    }
-  }
-
   # Sulston replaced genetic_req.md with genetic_req_narrative.md (sulston 8c78f81); read either.
   ai_gen_req_bg <- lapply(cell_types, read_cell_type_background, ai_notes_path = ai_notes_path,
                           bg_type = c("genetic_req_narrative.md", "genetic_req.md"))
@@ -69,7 +72,7 @@ load_ai_precompute_for_cell_types <- function(cell_types, ai_notes_path = "../..
   names(ai_summary_bg) <- cell_types
 
   # Load sig_pathways.rds for each cell type
-  sig_pathways <- lapply(cell_types, read_sig_pathways, ai_notes_path = ai_notes_path)
+  sig_pathways <- lapply(cell_types, load_sig_pathways_for_cell_type, sig_pathways_path = ai_notes_path)
   names(sig_pathways) <- cell_types
 
   bg_tibble <- tibble(
@@ -351,13 +354,13 @@ abundance_magnitude_words <- function(tier) {
 
 summarize_cell_type_impact <- function(
   ct,
-  perturbation_description,
+  perturbation_description = NULL,
   target_gene_expression,
   dact_results,
   degs,
   ref_expression,
   ontologies,
-  ai_notes_path,
+  ai_notes_path = NULL,
   sig_p_val_thresh = 0.05,
   genes_of_interest = NULL,
   empirical_p_thresh = 1.0,
@@ -367,7 +370,16 @@ summarize_cell_type_impact <- function(
   fitness_phenotypes = NULL,
   identity_phenotypes = NULL, # <-- NEW ARGUMENT
   dact_expectations = NULL, # per-cell literature expectation output (expectation/rationale/thinking)
-  effect_type = NULL # "Cell-autonomous" / "Non-autonomous" for this summarize pass
+  effect_type = NULL, # "Cell-autonomous" / "Non-autonomous" for this summarize pass
+  # Precomputed marker-specificity GSEA (fgsea output with a `pathway` column),
+  # as a named list keyed by cell type: the same content ai_notes_path supplies
+  # from <ai_notes_path>/<dir>/sig_pathways.rds, without the directory convention.
+  # Checked first.
+  sig_pathways_by_cell_type = NULL,
+  # Directory of per-cell-type sig_pathways.rds files in the ai_notes_path layout,
+  # without the markdown background files. Checked after sig_pathways_by_cell_type
+  # and before ai_notes_path.
+  sig_pathways_path = NULL
 ) {
   # 1. Abundance change (from abundance_phenotypes if available)
   abundance_row <- if (!is.null(abundance_phenotypes)) {
@@ -449,6 +461,10 @@ summarize_cell_type_impact <- function(
   # resolves per gene and does not hit the per-cell FDR floor. Falls back to
   # nominal p when the empirical_p column is absent (undecorated tables).
   cell_type_degs <- degs %>% filter(cell_group == ct)
+  # Every gene tested in this cell type, before the significance filter: the ORA
+  # universe when no pathway restriction was supplied at all (see step 5).
+  all_tested_genes <- unique(cell_type_degs$gene_short_name)
+  all_tested_genes <- all_tested_genes[!is.na(all_tested_genes) & nzchar(all_tested_genes)]
   # Whether the abundance analysis judged this cell type reliably present in the
   # experiment (longest-contiguous window above the abundance threshold; see
   # assembly_utils.R). Captured from the full cell DEGs BEFORE the empirical_p
@@ -481,9 +497,25 @@ summarize_cell_type_impact <- function(
   # max_per_compartment is tunable (see plan open items).
   goi <- format_goi(cell_type_degs, genes_of_interest, max_per_compartment = 15)
 
-  # 5. Pathway enrichment (using precomputed or run on the fly)
-  precompute_data <- load_ai_precompute_for_cell_types(cell_types = ct, ai_notes_path = ai_notes_path)
-  sig_pathways <- precompute_data$sig_pathways[[1]]
+  # 5. Pathway enrichment. fora() is restricted to the pathways an ancestor
+  # flagged as significant (Sulston's precomputed marker-specificity GSEA), read
+  # from the first source supplied: sig_pathways_by_cell_type, sig_pathways_path,
+  # then ai_notes_path. If a source was supplied but holds nothing for this cell
+  # type, enrichment is skipped, exactly as before. Only when NO source is
+  # supplied (a standalone run, e.g. with llm_fun = NULL) is every pathway in each
+  # ontology tested, against every gene measured in this cell type.
+  has_pathway_source <- !is.null(sig_pathways_by_cell_type) || !is.null(sig_pathways_path) || !is.null(ai_notes_path)
+  sig_pathways <- NULL
+  if (!is.null(sig_pathways_by_cell_type) && ct %in% names(sig_pathways_by_cell_type)) {
+    sig_pathways <- sig_pathways_by_cell_type[[ct]]
+  }
+  if (is.null(sig_pathways) && !is.null(sig_pathways_path)) {
+    sig_pathways <- load_sig_pathways_for_cell_type(ct, sig_pathways_path)
+  }
+  if (is.null(sig_pathways) && !is.null(ai_notes_path)) {
+    precompute_data <- load_ai_precompute_for_cell_types(cell_types = ct, ai_notes_path = ai_notes_path)
+    sig_pathways <- precompute_data$sig_pathways[[1]]
+  }
   if (is.null(sig_pathways) || !is.data.frame(sig_pathways)) {
     sig_pathways <- tibble::tibble(pathway = character())
   }
@@ -496,19 +528,25 @@ summarize_cell_type_impact <- function(
     gene_set <- ontologies[[ont]]
     pathway_gene_sets <- split(gene_set$gene_short_name, gene_set$gs_name)
     if (!is.null(ancestor_specific_pathways) && nrow(ancestor_specific_pathways) > 0) {
-      universe_genes <- unique(unlist(pathway_gene_sets[names(pathway_gene_sets) %in% ancestor_specific_pathways$gs_name]))
-      if (length(universe_genes) > 0) {
-        fora_res <- suppressWarnings(
-          fgsea::fora(
-            genes = deg_genes,
-            pathways = pathway_gene_sets[names(pathway_gene_sets) %in% ancestor_specific_pathways$gs_name],
-            universe = universe_genes
-          )
+      candidate_pathways <- pathway_gene_sets[names(pathway_gene_sets) %in% ancestor_specific_pathways$gs_name]
+      universe_genes <- unique(unlist(candidate_pathways))
+    } else if (!has_pathway_source) {
+      candidate_pathways <- pathway_gene_sets
+      universe_genes <- all_tested_genes
+    } else {
+      next
+    }
+    if (length(universe_genes) > 0 && length(candidate_pathways) > 0) {
+      fora_res <- suppressWarnings(
+        fgsea::fora(
+          genes = deg_genes,
+          pathways = candidate_pathways,
+          universe = universe_genes
         )
-        fora_res_list[[ont]] <- fora_res %>%
-          arrange(pval) %>%
-          mutate(ontology = ont)
-      }
+      )
+      fora_res_list[[ont]] <- fora_res %>%
+        arrange(pval) %>%
+        mutate(ontology = ont)
     }
   }
   fora_res <- bind_rows(fora_res_list)
@@ -623,7 +661,7 @@ summarize_cell_type_impact <- function(
 
   summary_text <- paste(
     perturbed_genes_line,
-    paste0("Perturbation: ", perturbation_description),
+    if (!is.null(perturbation_description) && nzchar(perturbation_description)) paste0("Perturbation: ", perturbation_description),
     paste0("Cell type: ", ct),
     if (!is.null(effect_type) && nzchar(effect_type)) paste0("Effect type: ", effect_type),
     paste0("Abundance change: ", abundance_summary),
@@ -899,15 +937,127 @@ with_pre_cited_claims <- function(cell_impact_text, gene_claims = NULL, cell_typ
   )
 }
 
+#' Build a lineage-wide perturbation impact table
+#'
+#' Walks every cell type reachable from the states that express the perturbed
+#' gene(s), and for each one collects its abundance, identity and fitness calls,
+#' its significant DEGs and genes of interest, and GO over-representation
+#' (`fgsea::fora()`) on those DEGs. The result is the impact table, one row per
+#' cell type, that [impact_to_phenos()] and [plot_phenotypes_from_impact()] take.
+#'
+#' `llm_fun` is optional. When supplied, it is called for each cell type with a
+#' phenotype, regulator genes of interest or pathway enrichment of its own, and
+#' writes the narrative columns (`llm_summary`, `lineage_context_summary`,
+#' `llm_disrupted_pathways`, `llm_other_dysregulated_genes`). Left at `NULL`, no
+#' LLM, Python or `reticulate` setup is needed, and those columns are dropped by
+#' default (see `drop_llm_columns`).
+#'
+#' Pathway enrichment is restricted to the pathways a cell type's ancestors
+#' already flagged as significant when a precomputed source is supplied
+#' (`sig_pathways_by_cell_type`, `sig_pathways_path` or `ai_notes_path`, checked
+#' in that order); a cell type with nothing in the supplied source gets no
+#' enrichment. With no source at all, every pathway in `ontologies` is tested
+#' against every gene measured in the cell type.
+#'
+#' @param perturbation_description Optional free-text description of the
+#'   perturbation, added to each cell type's `summary`.
+#' @param target_gene_expression Data frame of where the perturbed gene(s) are
+#'   expressed (`cell_group`, `gene_short_name`, ...). Its cell groups, plus
+#'   their descendants in `combined_psg`, are the cell types analyzed when
+#'   `cell_types` is `NULL`.
+#' @param dact_results Differential abundance table, one row per cell type
+#'   (`cell_group`, ...). Used for the plain-language `abundance` column when
+#'   `abundance_phenotypes` has no row for a cell type.
+#' @param degs The perturbation's DEG table (`cell_group`, `gene_short_name`,
+#'   `perturb_to_ctrl_p_value`, `perturb_to_ctrl_shrunken_lfc`, and optionally
+#'   `empirical_p` and `present_above_thresh`).
+#' @param ref_expression Reference (wild-type) expression table.
+#' @param ontologies Named list of gene-set tables (`gs_name`, `gene_short_name`),
+#'   e.g. `list(BP = ..., MF = ..., CC = ...)`, used for pathway enrichment.
+#' @param combined_psg A `cell_state_graph` or `igraph` giving the lineage.
+#' @param ai_notes_path Optional directory of Sulston's per-cell-type precompute
+#'   (`<ai_notes_path>/<cell type>/sig_pathways.rds` and markdown backgrounds).
+#'   Restricts pathway enrichment as described in Details.
+#' @param sig_p_val_thresh Nominal p-value cutoff for a significant DEG (used
+#'   when `empirical_p` is unavailable or `empirical_p_thresh` is `1`), and the
+#'   adjusted p-value cutoff for keeping an enriched pathway.
+#' @param genes_of_interest Optional character vector (e.g. a regulator/TF
+#'   panel). These genes are listed first in `goi_line` and set
+#'   `has_regulator_goi`.
+#' @param empirical_p_thresh Artifact-aware DEG cutoff on `empirical_p`; `1`
+#'   (the default) disables it and falls back to `sig_p_val_thresh`.
+#' @param llm_fun Optional function that writes a per-cell-type narrative; see
+#'   Details. `NULL` (the default) builds the table without an LLM.
+#' @param max_lineage_depth Currently has no effect.
+#' @param cell_types Optional cell types to seed the traversal instead of those
+#'   in `target_gene_expression`. Their descendants are included.
+#' @param primary_impact_summary Text summary of an earlier (e.g.
+#'   cell-autonomous) pass, passed to `llm_fun`.
+#' @param excluded_cell_types Optional cell types to leave out.
+#' @param abundance_phenotypes Per-cell-type abundance calls (`cell_group`,
+#'   `abundance_code`, `abundance_severity`).
+#' @param fitness_phenotypes Per-cell-type fitness calls (`cell_group`,
+#'   `fitness_label`, `severity`, `evidence`).
+#' @param identity_phenotypes Per-cell-type identity calls (`cell_group`,
+#'   `identity_label`, `evidence`).
+#' @param dact_expectations Optional per-cell-type literature expectations
+#'   (`cell_group` or `cell_type`, `expectation`, `rationale`), reported in
+#'   `dact_grounding` and `summary`.
+#' @param effect_type Optional label for this pass (e.g. `"Cell-autonomous"`),
+#'   added to each `summary`.
+#' @param pre_cited_gene_claims Optional pre-cited literature text about the
+#'   perturbed genes, passed to `llm_fun`.
+#' @param cell_type_claims Optional named character vector or list of
+#'   per-cell-type pre-cited literature claims, passed to `llm_fun`.
+#' @param verbose If `TRUE`, print debug messages instead of a progress bar.
+#' @param sig_pathways_by_cell_type Optional named list, keyed by cell type, of
+#'   precomputed marker-specificity GSEA results (with a `pathway` column).
+#' @param sig_pathways_path Optional directory of per-cell-type
+#'   `sig_pathways.rds` files in the `ai_notes_path` layout.
+#' @param drop_llm_columns If `TRUE`, drop `llm_summary`,
+#'   `lineage_context_summary`, `llm_disrupted_pathways` and
+#'   `llm_other_dysregulated_genes`. Defaults to `TRUE` when `llm_fun` is `NULL`,
+#'   where those columns hold only canned placeholder text.
+#' @param ... Further arguments passed to `llm_fun`.
+#'
+#' @return A tibble with one row per cell type and the columns `cell_type`,
+#'   `abundance_code`, `abundance_severity`, `abundance` (plain-language
+#'   fallback), `identity_label`, `identity_evidence`, `fitness_label`,
+#'   `fitness_severity`, `fitness_evidence` (multiple fitness labels joined with
+#'   `"; "`), `degs` (list-column of significant DEGs), `goi_line`,
+#'   `has_regulator_goi`, `pathways` (list-column of `fora()` results with
+#'   adjusted p below `sig_p_val_thresh`), `dact_grounding`, `summary`,
+#'   `context`, `not_assessed_reason`, and, unless dropped, the LLM columns.
+#'   `not_assessed_reason` is `NA` for assessed cell types, and
+#'   `"below_presence_threshold"` or `"no_deg_rows"` for cell types whose
+#'   expression could not be interpreted; those rows keep their abundance,
+#'   identity and fitness codes but have empty DEGs and pathways.
+#'
+#' @examples
+#' \dontrun{
+#' impact_table <- summarize_impact_in_lineage_context(
+#'   target_gene_expression = target_gene_expression,
+#'   dact_results           = dact_summary_tbl,
+#'   degs                   = perturb_degs,
+#'   ref_expression         = ref_expression,
+#'   ontologies             = list(BP = gene_set_BP, MF = gene_set_MF, CC = gene_set_CC),
+#'   combined_psg           = state_graph,
+#'   abundance_phenotypes   = abundance_phenotypes,
+#'   fitness_phenotypes     = fitness_phenotypes,
+#'   identity_phenotypes    = identity_phenotypes
+#' )
+#' plot_phenotypes_from_impact(state_graph, impact_table)
+#' }
+#' @export
 summarize_impact_in_lineage_context <- function(
-  perturbation_description,
+  perturbation_description = NULL,
   target_gene_expression,
   dact_results,
   degs,
   ref_expression,
   ontologies,
   combined_psg,
-  ai_notes_path,
+  ai_notes_path = NULL,
   sig_p_val_thresh = 0.05,
   genes_of_interest = NULL,
   empirical_p_thresh = 1.0,
@@ -927,6 +1077,13 @@ summarize_impact_in_lineage_context <- function(
   # <pre_cited_claims> block so the model may cite them.
   cell_type_claims = NULL,
   verbose = FALSE,
+  # See summarize_cell_type_impact(): precomputed pathway restrictions supplied
+  # without the full ai_notes_path convention.
+  sig_pathways_by_cell_type = NULL,
+  sig_pathways_path = NULL,
+  # With no llm_fun the LLM columns hold only canned placeholders (or NA), so they
+  # are dropped unless the caller asks to keep them.
+  drop_llm_columns = is.null(llm_fun),
   ...
 ) {
   g <- if (class(combined_psg) == "cell_state_graph") combined_psg@graph else combined_psg
@@ -999,7 +1156,9 @@ summarize_impact_in_lineage_context <- function(
         fitness_phenotypes = fitness_phenotypes,
         identity_phenotypes = identity_phenotypes,
         dact_expectations = dact_expectations,
-        effect_type = effect_type
+        effect_type = effect_type,
+        sig_pathways_by_cell_type = sig_pathways_by_cell_type,
+        sig_pathways_path = sig_pathways_path
       )
       cell_impact_text <- with_pre_cited_claims(
         build_lineage_context(ct, parents, results, all_types),
@@ -1411,6 +1570,14 @@ summarize_impact_in_lineage_context <- function(
   # main pass and the retry pass) so the caller can persist this for the
   # portal to warn on -- an attribute, not a column, so it isn't accidentally
   # treated as impact-table data by anything that reads this tibble.
+  if (isTRUE(drop_llm_columns)) {
+    results <- results %>%
+      select(-any_of(c(
+        "llm_summary", "lineage_context_summary",
+        "llm_disrupted_pathways", "llm_other_dysregulated_genes"
+      )))
+  }
+
   attr(results, "llm_failed_cell_types") <- unique(still_failed_cell_types)
 
   results
