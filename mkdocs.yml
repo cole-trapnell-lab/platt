@@ -10,6 +10,7 @@ nav:
   - Perturbation DEGs: perturbation_degs.md
   - Functional Enrichment: enrichment.md
   - Phenotyping: phenotyping.md
+  - Reading the Impact Table: impact_table.md
   - Plotting: plotting.md
   - Background: background.md
   - Reference: reference.md

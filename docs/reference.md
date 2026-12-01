@@ -136,7 +136,7 @@ Converts an impact table with `impact_to_phenos()` and renders the annotated phe
 
 [`plot_phenotypes_glyphs()`](plot_phenotypes_glyphs)
 
-Draws phenotype calls (abundance fill + identity glyph) on a cell state graph from a table already run through `impact_to_phenos()`.
+Draws phenotype calls (node fill by most important phenotype + identity glyph) on a cell state graph from a table already run through `impact_to_phenos()`.
 
 [`plot_phenotype_counts()`](plot_phenotype_counts)
 
