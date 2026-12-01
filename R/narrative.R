@@ -267,6 +267,19 @@ build_pathway_tbl <- function(info, sig_p_val_thresh, top_n_pathways) {
   pathway_tbl
 }
 
+#' Get All Descendants of a Cell State in a State Graph
+#'
+#' Retrieves every downstream descendant of a given cell state, the
+#' counterpart to [get_all_parents()] in the other direction.
+#'
+#' @param cell_type The cell state for which to find descendants.
+#' @param combined_psg A `cell_state_graph` object or an `igraph`.
+#'
+#' @return A character vector of descendant node names, excluding `cell_type`
+#'   itself. Returns an empty character vector if `cell_type` is not in the
+#'   graph or has no descendants.
+#'
+#' @export
 get_descendants <- function(cell_type, combined_psg) {
   g <- coerce_state_graph(combined_psg)
   if (!cell_type %in% igraph::V(g)$name) {
@@ -277,6 +290,19 @@ get_descendants <- function(cell_type, combined_psg) {
     setdiff(cell_type)
 }
 
+#' Get the Root Nodes of a Cell State's Connected Component
+#'
+#' Finds every node with no incoming edges in the connected component
+#' containing `ct`, i.e. the origin(s) of `ct`'s lineage, treating the graph
+#' as undirected for the purpose of finding the component.
+#'
+#' @param ct The cell state whose component's roots should be found.
+#' @param combined_psg A `cell_state_graph` object or an `igraph`.
+#'
+#' @return A character vector of root node names in `ct`'s connected
+#'   component. Returns an empty character vector if `ct` is not in the graph.
+#'
+#' @export
 get_roots <- function(ct, combined_psg) {
   g <- coerce_state_graph(combined_psg)
   # Find all vertices in the connected component containing ct

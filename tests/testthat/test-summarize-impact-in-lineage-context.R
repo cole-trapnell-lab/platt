@@ -119,3 +119,11 @@ test_that("sig_pathways_by_cell_type restricts enrichment to the listed pathways
     res2 <- run_impact(fx, sig_pathways_by_cell_type = list(a = tibble::tibble(pathway = c("SET_UP", "SET_OTHER"))))
     expect_true("SET_UP" %in% res2$pathways[[which(res2$cell_type == "a")]]$pathway)
 })
+
+test_that("get_descendants and get_roots are exported and walk the lineage", {
+    expect_true(all(c("get_descendants", "get_roots") %in% getNamespaceExports("platt")))
+    g <- impact_fixture()$g
+    expect_setequal(get_descendants("prog", g), c("a", "b"))
+    expect_equal(get_roots("a", g), "prog")
+    expect_equal(get_descendants("missing", g), character(0))
+})
