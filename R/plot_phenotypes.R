@@ -1003,7 +1003,7 @@ plot_phenotypes_glyphs <- function(cell_state_graph,
                 ident == "I5" ~ "identity fragmentation",
                 TRUE ~ tolower(identity_display)
             ),
-            abundance_str = show_pheno(abundance_code, c("A0 No change", NA)),
+            abundance_str = show_pheno(abundance_code, c(NON_CALLED_ABUNDANCE_CODES, NA)),
             identity_str = show_pheno(identity_display, c("I0", "I0 Identity intact", "Identity intact", NA)),
             group_str = dplyr::coalesce(as.character(group_nodes_by), ""),
             abundance_dir = dplyr::case_when(

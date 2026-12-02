@@ -207,7 +207,19 @@ format_pathway_regulatory_genes <- function(goi_in_pathway, degs_of_interest) {
 # "proliferation change"; a plain word like "depleted" is returned unchanged.
 humanize_pheno_label <- function(x) {
   x <- as.character(x)
-  tolower(sub("^\\s*[AFI][0-9]\\s+", "", x))
+  # Codes are a letter plus a digit ("A2", "F1", "I3") or, for the abundance codes that
+  # assert nothing, "AU" / "AN" ("AU Undetermined"); those used to pass through raw.
+  tolower(sub("^\\s*([AFI][0-9]|A[UN])\\s+", "", x))
+}
+
+# Does cell type `ct` carry an abundance PHENOTYPE in `abundance_phenotypes`? A0 / AU / AN assert none
+# (NON_CALLED_ABUNDANCE_CODES). Counting AU and AN sent every undetermined cell type to the LLM as if it
+# had changed (which then wrote "no change in abundance"), and the canned no-gene line printed
+# "This cell type shows au undetermined."
+has_abundance_phenotype <- function(abundance_phenotypes, ct) {
+  if (is.null(abundance_phenotypes) || !(ct %in% abundance_phenotypes$cell_group)) return(FALSE)
+  codes <- abundance_phenotypes$abundance_code[abundance_phenotypes$cell_group == ct]
+  !all(is.na(codes) | codes %in% NON_CALLED_ABUNDANCE_CODES)
 }
 
 # Build a gene-allowlist map for the LLM impact call.
@@ -1008,9 +1020,7 @@ summarize_impact_in_lineage_context <- function(
       )
 
       expresses_target <- !is.null(target_gene_expression) && ct %in% target_gene_expression$cell_group
-      has_abundance <- !is.null(abundance_phenotypes) &&
-        ct %in% abundance_phenotypes$cell_group &&
-        !all(abundance_phenotypes %>% filter(cell_group == ct) %>% pull(abundance_code) %in% c("A0 No change"))
+      has_abundance <- has_abundance_phenotype(abundance_phenotypes, ct)
 
       has_fitness <- !is.null(fitness_phenotypes) &&
         ct %in% fitness_phenotypes$cell_group &&
@@ -1143,7 +1153,9 @@ summarize_impact_in_lineage_context <- function(
         if (verbose) message(sprintf("[DEBUG] Skipping LLM for cell type: %s (no abundance, fitness, or identity phenotype)", ct))
         parent_phenotype_summaries <- sapply(parents, function(p) {
           parent_info <- results[[p]]
-          parent_has_phenotype <- !is.null(parent_info$abundance) && !is.na(parent_info$abundance) && parent_info$abundance != "no_change"
+          # "unknown (underpowered)" / "unknown (not tested)" are not phenotypes either.
+          parent_has_phenotype <- !is.null(parent_info$abundance) && !is.na(parent_info$abundance) &&
+            parent_info$abundance != "no_change" && !startsWith(parent_info$abundance, "unknown")
           parent_has_fitness <- !is.null(parent_info$fitness_label) && !is.na(parent_info$fitness_label) && parent_info$fitness_label != "F0 Normal"
           parent_has_identity <- !is.null(parent_info$identity_label) && !is.na(parent_info$identity_label) && parent_info$identity_label != "I0 Identity intact"
           if (parent_has_phenotype || parent_has_fitness || parent_has_identity) {
@@ -1587,7 +1599,7 @@ zscape_gt_perturbation_impact_table <- function(
         phenotype_summary = paste(
           na.omit(
             c(
-              if (!is.na(abundance_code) && !(abundance_code %in% c("A0 No change"))) abundance_code else NULL,
+              if (!is.na(abundance_code) && !(abundance_code %in% NON_CALLED_ABUNDANCE_CODES)) abundance_code else NULL,
               if (!is.na(fitness_label) && !(fitness_label %in% c("F0 No significant phenotype", "F0 Normal"))) fitness_label else NULL,
               if (!is.na(identity_label) && !(identity_label %in% c("I0 Identity intact"))) identity_label else NULL
             )
@@ -1711,7 +1723,7 @@ filter_and_pivot_dysregulated_genes <- function(
   filtered <- impact_table %>%
     filter(
       (
-        ("abundance" %in% phenotype_types & !is.na(abundance_code) & abundance_code != "A0 No change") |
+        ("abundance" %in% phenotype_types & !is.na(abundance_code) & !(abundance_code %in% NON_CALLED_ABUNDANCE_CODES)) |
           ("identity" %in% phenotype_types & !is.na(identity_label) & identity_label != "I0 Identity intact") |
           ("fitness" %in% phenotype_types & !is.na(fitness_label) & !(fitness_label %in% c("F0 No significant phenotype", "F0 Normal"))) |
           ("stress" %in% phenotype_types & !is.na(fitness_label) & stringr::str_detect(fitness_label, regex("stress|F3", ignore_case = TRUE)))
