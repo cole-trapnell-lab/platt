@@ -222,6 +222,53 @@ has_abundance_phenotype <- function(abundance_phenotypes, ct) {
   !all(is.na(codes) | codes %in% NON_CALLED_ABUNDANCE_CODES)
 }
 
+# The abundance lines of a cell type's LLM context. "AU Undetermined" (and the dact
+# fallback's "unknown (underpowered)") and "AN Not assessed" ("unknown (not tested)")
+# assert neither a change nor its absence. Given to the model as the bare code plus
+# "Abundance change size: none", it wrote "no change in abundance" for 14,157 of the
+# 41,226 such cell types in v3.1.1-r1 (2026-12-02, after platt#83). State what the
+# result means instead, and leave out the size line, which has nothing to measure.
+abundance_context_lines <- function(abundance_summary, abundance_severity) {
+  a <- as.character(abundance_summary)
+  if (length(a) == 1 && !is.na(a)) {
+    if (a %in% c("AU Undetermined", "unknown (underpowered)")) {
+      return(paste0(
+        "Abundance change: undetermined (not significant, but the test was too underpowered to ",
+        "rule out a change, so neither a change nor no change can be claimed)"))
+    }
+    if (a %in% c("AN Not assessed", "unknown (not tested)")) {
+      return("Abundance change: not assessed (abundance was not tested for this cell type)")
+    }
+  }
+  c(paste0("Abundance change: ", a),
+    paste0("Abundance change size: ", abundance_magnitude_words(abundance_severity)))
+}
+
+# Which of a parent cell type's results are phenotypes, as "abundance: ...", "fitness: ...",
+# "identity: ..." parts for the no-signal line. `parent_info$abundance` holds the abundance
+# CODE when codes exist ("A0 No change", "AU Undetermined"), so the old test against
+# "no_change" listed A0/AU/AN parents as phenotypes; and fitness was tested against
+# "F0 Normal" while the label is "F0 No significant phenotype". In v3.1.1-r1 (2026-12-02)
+# that put "has phenotype: abundance: undetermined; fitness: no significant phenotype"
+# into the text of cell types downstream of parents that had neither.
+parent_phenotype_parts <- function(parent_info) {
+  # The called labels of a "; "-joined label string, humanized; "" when there are none.
+  called <- function(x, none) {
+    if (is.null(x) || length(x) == 0 || is.na(x[1]) || !nzchar(x[1])) return("")
+    labels <- trimws(strsplit(as.character(x[1]), ";", fixed = TRUE)[[1]])
+    keep <- labels[nzchar(labels) & !(labels %in% none) & !grepl("^unknown", labels)]
+    paste(humanize_pheno_label(keep), collapse = "; ")
+  }
+  ab <- called(parent_info$abundance, c("no_change", NON_CALLED_ABUNDANCE_CODES))
+  fi <- called(parent_info$fitness_label, c("F0 Normal", "F0 No significant phenotype"))
+  id <- called(parent_info$identity_label, c("I0 Identity intact"))
+  c(
+    if (nzchar(ab)) paste0("abundance: ", ab),
+    if (nzchar(fi)) paste0("fitness: ", fi),
+    if (nzchar(id)) paste0("identity: ", id)
+  )
+}
+
 # Build a gene-allowlist map for the LLM impact call.
 # Returns a named list keyed by lowercase gene symbol, with values
 # "up" / "down" / "any" based on the sign of perturb_to_ctrl_shrunken_lfc.
@@ -638,8 +685,7 @@ summarize_cell_type_impact <- function(
     paste0("Perturbation: ", perturbation_description),
     paste0("Cell type: ", ct),
     if (!is.null(effect_type) && nzchar(effect_type)) paste0("Effect type: ", effect_type),
-    paste0("Abundance change: ", abundance_summary),
-    paste0("Abundance change size: ", abundance_magnitude_words(abundance_severity)),
+    paste(abundance_context_lines(abundance_summary, abundance_severity), collapse = "\n"),
     paste0("Fitness label: ", fitness_label),
     paste0("Fitness severity: ", fitness_severity),
     paste0("Fitness evidence: ", fitness_evidence),
@@ -1152,24 +1198,9 @@ summarize_impact_in_lineage_context <- function(
       } else {
         if (verbose) message(sprintf("[DEBUG] Skipping LLM for cell type: %s (no abundance, fitness, or identity phenotype)", ct))
         parent_phenotype_summaries <- sapply(parents, function(p) {
-          parent_info <- results[[p]]
-          # "unknown (underpowered)" / "unknown (not tested)" are not phenotypes either.
-          parent_has_phenotype <- !is.null(parent_info$abundance) && !is.na(parent_info$abundance) &&
-            parent_info$abundance != "no_change" && !startsWith(parent_info$abundance, "unknown")
-          parent_has_fitness <- !is.null(parent_info$fitness_label) && !is.na(parent_info$fitness_label) && parent_info$fitness_label != "F0 Normal"
-          parent_has_identity <- !is.null(parent_info$identity_label) && !is.na(parent_info$identity_label) && parent_info$identity_label != "I0 Identity intact"
-          if (parent_has_phenotype || parent_has_fitness || parent_has_identity) {
-            paste0(
-              p, " of ", ct, " has phenotype: ",
-              paste(
-                c(
-                  if (parent_has_phenotype) paste0("abundance: ", humanize_pheno_label(parent_info$abundance)),
-                  if (parent_has_fitness) paste0("fitness: ", humanize_pheno_label(parent_info$fitness_label)),
-                  if (parent_has_identity) paste0("identity: ", humanize_pheno_label(parent_info$identity_label))
-                ),
-                collapse = "; "
-              )
-            )
+          parts <- parent_phenotype_parts(results[[p]])
+          if (length(parts) > 0) {
+            paste0(p, " of ", ct, " has phenotype: ", paste(parts, collapse = "; "))
           } else {
             NULL
           }
