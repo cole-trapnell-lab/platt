@@ -3148,12 +3148,13 @@ compare_genes_in_cell_state <- function(cell_state,
               return("Downregulated")
             } else {
               # there are children
+              # the mirror of the upregulated branch above (platt#85)
               if (pat_df$lower_than_all_children) {
-                # Lower than parent, and lower than children
-                return("Decreasingly downregulated")
-              } else if (pat_df$lower_than_all_children) {
-                # lower than children
+                # Lower than parent, and lower than children: a dip that recovers
                 return("Transiently downregulated")
+              } else if (pat_df$expressed_in_children == FALSE | pat_df$higher_than_all_children) {
+                # Lower than parent, and higher than children (or off in them): still falling
+                return("Decreasingly downregulated")
               } else { # same as children
                 return("Downregulated")
               }
