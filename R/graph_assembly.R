@@ -1029,6 +1029,31 @@ build_timeseries_transition_graph <- function(ccm,
 }
 
 
+# BH q-values for get_paths_between_recip_time_nodes(), across every time contrast. One test is one cell group in
+# one contrast (t1, t2); the rows here are edges, so a cell group's p-value repeats once per edge it is on. The q-value
+# is computed once per distinct test, over the tests of both edge ends together, and joined back to both columns.
+# (This used to be p.adjust()'s default Holm on the edge rows, and it wrote the adjusted "to" value into
+# to_delta_p_value, leaving to_delta_q_value as compare_abundances()'s per-contrast BH.)
+#' @noRd
+adjust_recip_time_q_values <- function(recip_time_node_pairs) {
+  ends <- dplyr::bind_rows(
+    dplyr::select(recip_time_node_pairs, t1, t2, cell_group = from, p = from_delta_p_value),
+    dplyr::select(recip_time_node_pairs, t1, t2, cell_group = to, p = to_delta_p_value)
+  )
+  tests <- dplyr::distinct(ends, t1, t2, cell_group, .keep_all = TRUE)
+  tests$q <- stats::p.adjust(tests$p, method = "BH")
+  q_of <- function(node) {
+    dplyr::left_join(
+      dplyr::select(recip_time_node_pairs, t1, t2, cell_group = dplyr::all_of(node)),
+      dplyr::select(tests, t1, t2, cell_group, q),
+      by = c("t1", "t2", "cell_group")
+    )$q
+  }
+  recip_time_node_pairs$from_delta_q_value <- q_of("from")
+  recip_time_node_pairs$to_delta_q_value <- q_of("to")
+  recip_time_node_pairs
+}
+
 #' @noRd
 get_paths_between_recip_time_nodes <- function(ccm,
                                                pathfinding_graph,
@@ -1081,12 +1106,8 @@ get_paths_between_recip_time_nodes <- function(ccm,
     recip_time_node_pairs <- recip_time_node_pairs %>%
       tidyr::unnest(rec_edges)
 
-    # Let's adjust all the p values to account for the fact that we've done many contrasts
-    recip_time_node_pairs <- recip_time_node_pairs %>%
-      dplyr::mutate(
-        from_delta_q_value = p.adjust(from_delta_p_value),
-        to_delta_p_value = p.adjust(to_delta_p_value)
-      )
+    # Adjust the p values for the many time contrasts done above
+    recip_time_node_pairs <- adjust_recip_time_q_values(recip_time_node_pairs)
 
     if (verbose) {
       num_distinct_node_pairs <- recip_time_node_pairs %>%
