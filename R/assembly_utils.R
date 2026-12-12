@@ -1,5 +1,18 @@
+#' Get perturbation time window from a CCS object
+#'
+#' Returns the start and stop times (based on `interval_col`) for samples
+#' matching a perturbation or genotype within a cell count dataset.
+#'
+#' @param genotype Character or character vector. Perturbation/genotype IDs to match.
+#' @param ccs A cell count set object with sample metadata in `colData(ccs)`.
+#' @param interval_col Character. Column name in `colData(ccs)` with time values.
+#' @param perturbation_col Character. Column name in `colData(ccs)` with
+#'   perturbation/genotype labels. Default is "perturbation".
+#'
+#' @return A tibble with `start_time` and `stop_time` columns.
+#'
 #' @export
-get_time_window <- function(genotype, ccs, interval_col, perturbation_col = gene_target) {
+get_time_window <- function(genotype, ccs, interval_col, perturbation_col = "perturbation") {
   subset_ccs <- ccs[, replace_na(colData(ccs)[[perturbation_col]] %in% genotype, F)]
   colData(subset_ccs)$knockout <- colData(subset_ccs)[[perturbation_col]] %in% genotype
   knockout_time_start <- min(colData(subset_ccs)[[interval_col]][colData(subset_ccs)$knockout])
@@ -7,10 +20,52 @@ get_time_window <- function(genotype, ccs, interval_col, perturbation_col = gene
   return(tibble(start_time = knockout_time_start, stop_time = knockout_time_stop))
 }
 
+#' Summarize perturbation effects across timepoints
+#'
+#' Builds a tidy table of perturbation effects by combining per-timepoint
+#' contrasts from a fitted CCM.
+#'
+#' @param ccm A fitted CCM object with `ccs` and model information.
+#' @param interval_col Character. Column name in `colData(ccm@ccs)` that defines
+#'   timepoints. Default is "timepoint".
+#' @param newdata Tibble. Optional metadata to cross-join with timepoints before
+#'   computing contrasts.
+#' @param adjust_q_values Logical. Whether to adjust q-values in the contrast
+#'   calculation. Default is FALSE.
+#' @param timepoints Optional. The stages to compute contrasts at, e.g. the
+#'   stages the perturbed embryos were collected at
+#'   ([perturbation_timepoints()]). `NULL` (the default) uses every stage in
+#'   `colData(ccm@ccs)`, which includes stages sampled only for the controls: a
+#'   control-only stage inside the window gets a contrast whose perturbed side is
+#'   pure spline interpolation (mcclintock#63). Stages not in the cell count set
+#'   are dropped with a warning. The model fit is unaffected either way, and
+#'   q-values are adjusted within each stage, so the rows that remain are the
+#'   same as without this argument.
+#' @param ... Further arguments for `hooke::compare_abundances()`, passed through
+#'   [make_contrast()] unchanged: for example `test = "lrt_diagonal"`,
+#'   `contrast_se = "covariance"` or `support_by = c("knockout", interval_col)`
+#'   (hooke >= 0.0.6). With none given, the contrasts are computed exactly as
+#'   before.
+#'
+#' @return A tibble with one row per timepoint (and any `newdata` combinations)
+#'   plus contrast results. The stage column is named `interval_col`.
+#'
 #' @export
-get_perturbation_effects <- function(ccm, interval_col = "timepoint", newdata = tibble(), adjust_q_values = FALSE) {
-  timepoints <- colData(ccm@ccs)[[interval_col]] %>% unique()
-  df <- data.frame(timepoint = timepoints)
+get_perturbation_effects <- function(ccm, interval_col = "timepoint", newdata = tibble(), adjust_q_values = FALSE,
+                                     timepoints = NULL, ...) {
+  available <- colData(ccm@ccs)[[interval_col]] %>% unique()
+  if (!is.null(timepoints)) {
+    absent <- setdiff(as.numeric(timepoints), as.numeric(available))
+    if (length(absent) > 0) {
+      warning("get_perturbation_effects(): stages not in the cell count set, skipped: ",
+              paste(sort(absent), collapse = ", "))
+    }
+    available <- available[as.numeric(available) %in% as.numeric(timepoints)]
+  }
+  # Named after interval_col, not "timepoint": make_contrast() passes this row to
+  # estimate_abundances() as newdata, which must carry the model's own interval
+  # variable (platt#18).
+  df <- tibble::tibble(!!interval_col := available)
 
   if (nrow(newdata) > 0) {
     df <- cross_join(df, newdata)
@@ -22,8 +77,9 @@ get_perturbation_effects <- function(ccm, interval_col = "timepoint", newdata = 
     mutate(genotype_eff = purrr::map(
       .f = make_contrast,
       .x = data,
-      ccm = ccm, 
-      adjust_q_values = adjust_q_values
+      ccm = ccm,
+      adjust_q_values = adjust_q_values,
+      ...
     )) %>%
     unnest(c(data, genotype_eff))
   return(df)
@@ -43,7 +99,7 @@ get_perturbation_effects <- function(ccm, interval_col = "timepoint", newdata = 
 #' @param interval_col Character. The column name in `ccs` that represents the
 #'   time intervals. Default is "timepoint".
 #' @param perturbation_col Character. The column name in `ccs` that represents
-#'   the perturbation (e.g., gene target). Default is "gene_target".
+#'   the perturbation (e.g., perturbation). Default is "perturbation".
 #' @param batch_col Character. The column name in `ccs` that represents the
 #'   batch information. Default is "expt".
 #' @param ctrl_ids Character vector. A list of control IDs to include in the
@@ -76,6 +132,12 @@ get_perturbation_effects <- function(ccm, interval_col = "timepoint", newdata = 
 #'   computation. Default is 10.
 #' @param ftol_rel Numeric. The relative tolerance for optimization. Default is
 #'   1e-06.
+#' @param stratified_bootstrap Logical. Draw each bootstrap resample within
+#'   every knockout-by-stage cell (`bootstrap_strata = c("knockout",
+#'   interval_col)` in `hooke::new_cell_count_model()`, hooke >= 0.0.8), so no
+#'   resample lacks a stage's knockout or control embryos and the covariance
+#'   standard errors stay defined at every stage (hooke#65). Default FALSE:
+#'   Hooke's unstratified bootstrap, as before.
 #'
 #' @return A fitted genotype CCM object with additional metadata and model
 #'   information.
@@ -119,16 +181,20 @@ fit_genotype_ccm <- function(genotype,
                              backend = "nlopt",
                              sparsity_factor = 0.01,
                              num_bootstraps = 10,
-                             ftol_rel = 1e-06) {
+                             ftol_rel = 1e-06,
+                             stratified_bootstrap = FALSE) {
   message(paste("Fitting knockout model for", genotype))
-  # subset_ccs = ccs[,colData(ccs)$gene_target == genotype | colData(ccs)$gene_target %in% ctrl_ids]
-  
-  if (is.null(batch_col)) {
-    colData(ccs)[["batch"]] = "DUMMY"
-    batch_col = "batch"
+  if (stratified_bootstrap && !"bootstrap_strata" %in% names(formals(hooke::new_cell_count_model))) {
+    stop("stratified_bootstrap = TRUE needs hooke >= 0.0.8 (bootstrap_strata); installed hooke is ",
+         as.character(utils::packageVersion("hooke")), call. = FALSE)
   }
-  
-  
+  # subset_ccs = ccs[,colData(ccs)$gene_target == genotype | colData(ccs)$gene_target %in% ctrl_ids]
+
+  if (is.null(batch_col)) {
+    colData(ccs)[["batch"]] <- "DUMMY"
+    batch_col <- "batch"
+  }
+
   if (!is.null(ccs@cds@metadata$umap_space)) {
     print(paste0("You are running this in ", ccs@cds@metadata$umap_space))
   }
@@ -155,7 +221,6 @@ fit_genotype_ccm <- function(genotype,
   message(paste("\ttime range:", knockout_time_start, "to", knockout_time_stop))
   # subset_ccs = ccs[,( replace_na(colData(ccs)[[perturbation_col]] == genotype, F) | colData(ccs)[[perturbation_col]] %in% ctrl_ids) & colData(ccs)[[batch_col]] %in% expts]
   subset_ccs <- ccs[, (replace_na(colData(ccs)[[perturbation_col]] == genotype, F) | colData(ccs)[[perturbation_col]] %in% ctrl_ids)]
-  
   expts <- unique(colData(subset_ccs)[[batch_col]])
 
   colData(subset_ccs)$knockout <- colData(subset_ccs)[[perturbation_col]] == genotype
@@ -239,7 +304,7 @@ fit_genotype_ccm <- function(genotype,
     wt_prior_allowlist <- NULL
   }
 
-  genotype_ccm <- suppressMessages(suppressWarnings(new_cell_count_model(subset_ccs,
+  ccm_args <- list(subset_ccs,
     main_model_formula_str = main_model_formula_str,
     # main_model_formula_str = "~ splines::ns(timepoint, knots=c(24, 30, 36)) + knockout",
     # main_model_formula_str = "~ as.factor(timepoint) + knockout",
@@ -255,7 +320,10 @@ fit_genotype_ccm <- function(genotype,
     backend = backend,
     ftol_rel = ftol_rel,
     verbose = FALSE
-  )))
+  )
+  # Passed only when asked for: older hooke would hand an unknown argument on to PLNmodels.
+  if (stratified_bootstrap) ccm_args$bootstrap_strata <- c("knockout", interval_col)
+  genotype_ccm <- suppressMessages(suppressWarnings(do.call(new_cell_count_model, ccm_args)))
   # FIXME: we should maybe be pulling out the sparsity_factor used for the WT prior model and using that here rather
   # than hardcoding?
   genotype_ccm <- select_model(genotype_ccm, sparsity_factor = sparsity_factor)
@@ -272,10 +340,29 @@ fit_genotype_ccm <- function(genotype,
   return(genotype_ccm)
 }
 
-#' wrapper function to easily plot output of fit_genotype_ccm
-#' @param ccm a cell_count_model object
+#' Build WT vs KO contrasts from a fitted CCM
+#'
+#' Convenience wrapper around `estimate_abundances()` and `compare_abundances()`
+#' to compute WT vs KO contrasts for a fitted CCM, optionally across additional
+#' covariates supplied in `newdata`.
+#'
+#' @param ccm A fitted cell count model object.
+#' @param newdata Tibble. Optional covariates to cross-join with knockout status
+#'   before estimating abundances.
+#' @param adjust_q_values Logical. Whether to adjust q-values in
+#'   `compare_abundances()`. Default is FALSE.
+#' @param ... Further arguments passed to `hooke::compare_abundances()`
+#'   unchanged, such as `test`, `contrast_se` or `support_by` (hooke >= 0.0.6).
+#'
+#' @return A tibble of contrast results as returned by `compare_abundances()`.
+#'
+#' @details
+#' When `newdata` is provided, this function evaluates contrasts for each
+#' combination of covariates and knockout status by cross-joining with a
+#' `knockout` column set to FALSE (WT) or TRUE (KO).
+#'
 #' @export
-make_contrast <- function(ccm, newdata = tibble(), adjust_q_values = FALSE) {
+make_contrast <- function(ccm, newdata = tibble(), adjust_q_values = FALSE, ...) {
   if (nrow(newdata) > 0) {
     newdata_wt <- cross_join(tibble(knockout = FALSE), newdata)
     newdata_mt <- cross_join(tibble(knockout = TRUE), newdata)
@@ -286,372 +373,9 @@ make_contrast <- function(ccm, newdata = tibble(), adjust_q_values = FALSE) {
 
   wt_cond <- estimate_abundances(ccm, newdata = newdata_wt)
   mt_cond <- estimate_abundances(ccm, newdata = newdata_mt)
-  tbl <- compare_abundances(ccm, wt_cond, mt_cond, adjust_q_values = adjust_q_values)
+  tbl <- compare_abundances(ccm, wt_cond, mt_cond, adjust_q_values = adjust_q_values, ...)
   return(tbl)
 }
-
-#' Assemble Partition
-#'
-#' This function assembles a partition for a given cell dataset (CDS) by fitting wild-type (WT)
-#' and mutant (MT) models, constructing state transition graphs, and assessing perturbation effects.
-#'
-#' @param cds A cell dataset object.
-#' @param sample_group A string specifying the sample group column in the CDS.
-#' @param cell_group A string specifying the cell group column in the CDS.
-#' @param partition_name A string specifying the name of the partition (default: NULL).
-#' @param main_model_formula_str A string specifying the main model formula (default: NULL).
-#' @param start_time Numeric value specifying the start time for the analysis (default: 18).
-#' @param stop_time Numeric value specifying the stop time for the analysis (default: 72).
-#' @param interval_col A string specifying the column for time intervals (default: "timepoint").
-#' @param nuisance_model_formula_str A string specifying the nuisance model formula (default: "~1").
-#' @param ctrl_ids A vector of control IDs (default: NULL).
-#' @param mt_ids A vector of mutant IDs (default: NULL).
-#' @param sparsity_factor Numeric value specifying the sparsity factor (default: 0.01).
-#' @param perturbation_col A string specifying the perturbation column (default: "gene_target").
-#' @param batch_col A string specifying the batch column (default: "expt").
-#' @param max_num_cells Numeric value specifying the maximum number of cells to include (default: NULL).
-#' @param verbose Logical indicating whether to print verbose messages (default: FALSE).
-#' @param keep_ccs Logical indicating whether to keep connected components (default: TRUE).
-#' @param num_threads Numeric value specifying the number of threads to use (default: 1).
-#' @param backend A string specifying the backend to use for optimization (default: "nlopt").
-#' @param q_val Numeric value specifying the q-value threshold for perturbation effects (default: 0.1).
-#' @param vhat_method A string specifying the method for variance estimation (default: "bootstrap").
-#' @param num_bootstraps Numeric value specifying the number of bootstraps for variance estimation (default: 10).
-#' @param newdata A tibble containing new data for predictions (default: tibble()).
-#' @param edge_allowlist A list of edges to allow in the graph (default: NULL).
-#' @param min_lfc Numeric value specifying the minimum log fold change for perturbation effects (default: 0).
-#' @param links_between_components A character vector specifying the type of links between components
-#'        (default: c("ctp", "none", "strongest-pcor", "strong-pcor")).
-#' @param log_abund_detection_thresh Numeric value specifying the log abundance detection threshold (default: -5).
-#' @param batches_excluded_from_assembly A vector of batch names to exclude from assembly (default: c()).
-#' @param component_col A string specifying the column for components (default: "partition").
-#' @param embryo_size_factors A vector of size factors for embryos (default: NULL).
-#'
-#' @return A tibble containing the results of the partition assembly, including WT and MT graphs,
-#'         perturbation effects, and state graph plots.
-#'
-#' @details
-#' The function performs the following steps:
-#' - Prepares the CDS by adding subassembly group and cell state information.
-#' - Fits a wild-type model and assembles a WT state transition graph.
-#' - Fits mutant models and assembles MT state transition graphs.
-#' - Assesses perturbation effects and constructs annotated graphs.
-#' - Handles errors gracefully and returns NA for failed steps.
-#'
-#' @examples
-#' # Example usage:
-#' results <- assemble_partition(
-#'   cds = my_cds,
-#'   sample_group = "sample",
-#'   cell_group = "cell_type",
-#'   partition_name = "partition_1",
-#'   main_model_formula_str = "~timepoint",
-#'   start_time = 18,
-#'   stop_time = 72
-#' )
-#'
-#' @export
-assemble_partition <- function(cds,
-                               sample_group,
-                               cell_group,
-                               partition_name = NULL,
-                               main_model_formula_str = NULL,
-                               start_time = 18,
-                               stop_time = 72,
-                               interval_col = "timepoint",
-                               nuisance_model_formula_str = "~1",
-                               ctrl_ids = NULL,
-                               mt_ids = NULL,
-                               sparsity_factor = 0.01,
-                               perturbation_col = "gene_target",
-                               batch_col = "expt",
-                               max_num_cells = NULL,
-                               verbose = FALSE,
-                               keep_ccs = TRUE,
-                               num_threads = 1,
-                               backend = "nlopt",
-                               q_val = 0.1,
-                               vhat_method = "bootstrap",
-                               num_bootstraps = 10,
-                               newdata = tibble(),
-                               edge_allowlist = NULL,
-                               min_lfc = 0,
-                               links_between_components = c("ctp", "none", "strongest-pcor", "strong-pcor"),
-                               log_abund_detection_thresh = -5,
-                               batches_excluded_from_assembly = c(),
-                               component_col = "partition",
-                               embryo_size_factors = NULL) {
-  colData(cds)$subassembly_group <- stringr::str_c(partition_name, colData(cds)[, cell_group], sep = "-")
-  colData(cds)[["cell_state"]] <- as.character(colData(cds)[[cell_group]])
-  # selected_colData = selected_colData %>% mutate(cell_state = paste0(partition_name, cell_state))
-  selected_colData <- colData(cds) %>%
-    as_tibble() %>%
-    dplyr::select(cell, !!sym(sample_group), cluster, !!sym(cell_group), subassembly_group)
-
-  selected_colData$cds_row_id <- colData(cds) %>%
-    as.data.frame() %>%
-    row.names()
-
-  partition_results <- selected_colData %>% tidyr::nest(data = c(cds_row_id, cell, !!sym(sample_group), cluster, !!sym(cell_group), subassembly_group))
-
-  # partition_results$cell_plot_state = list(plot_cells(cds, color_cells_by="cell_state"))
-  # partition_results$cell_plot_time = list(plot_cells(cds, color_cells_by=interval_col))
-  # partition_results$cell_plot_type = list(plot_cells(cds, color_cells_by="cell_type_sub"))
-
-  if (length(unique(selected_colData[["cell_state"]])) <= 1) {
-    partition_results$wt_graph <- list(NA)
-    partition_results$mt_graph <- list(NA)
-    partition_results$perturbation_effects <- list(NA)
-    partition_results$wt_state_graph_plot <- list(NA)
-    partition_results$mt_state_graph_plot <- list(NA)
-    return(partition_results)
-  }
-
-  # Exclude user-specified experiments prior to assembly but after iterative UMAP & clustering:
-  cds <- cds[, colData(cds)[[batch_col]] %in% batches_excluded_from_assembly == FALSE]
-
-  tryCatch(
-    {
-      message("Starting wild-type fit...")
-      wt_ccm <- suppressWarnings(fit_wt_model(cds,
-        sample_group = sample_group,
-        cell_group = cell_group,
-        main_model_formula_str = main_model_formula_str,
-        start_time = start_time,
-        stop_time = stop_time,
-        interval_col = interval_col,
-        nuisance_model_formula_str = nuisance_model_formula_str,
-        ctrl_ids = ctrl_ids,
-        sparsity_factor = sparsity_factor,
-        perturbation_col = perturbation_col,
-        batch_col = batch_col,
-        keep_ccs = keep_ccs,
-        verbose = verbose,
-        num_threads = num_threads,
-        backend = backend,
-        vhat_method = vhat_method,
-        edge_allowlist = edge_allowlist,
-        num_bootstraps = num_bootstraps,
-        embryo_size_factors = embryo_size_factors
-      ))
-
-      if (is.null(wt_ccm) || is.na(wt_ccm)) {
-        partition_results$wt_graph <- list(NA)
-        partition_results$mt_graph <- list(NA)
-        partition_results$perturbation_effects <- list(NA)
-        partition_results$wt_state_graph_plot <- list(NA)
-        partition_results$mt_state_graph_plot <- list(NA)
-        # stop("Error: fit_wt_model() failed")
-        return(partition_results)
-        # return(partition_results)
-      }
-
-      # FIXME: probably need to pass additional args here sometimes:
-      wt_extant_cell_type_df <- get_extant_cell_types(wt_ccm, start_time, stop_time, interval_col = interval_col, newdata = newdata)
-
-      message("Assembling wild-type graph...")
-      wt_graph <- assemble_wt_graph(cds,
-        wt_ccm,
-        sample_group = sample_group,
-        cell_group = cell_group,
-        main_model_formula_str = main_model_formula_str,
-        start_time = start_time,
-        stop_time = stop_time,
-        interval_col = interval_col,
-        newdata = newdata,
-        # nuisance_model_formula_str = "~expt",
-        links_between_components = links_between_components,
-        ctrl_ids = ctrl_ids,
-        edge_allowlist = edge_allowlist,
-        sparsity_factor = sparsity_factor,
-        perturbation_col = perturbation_col,
-        component_col = component_col,
-        verbose = verbose
-      )
-
-      if (is.null(wt_graph) == FALSE) {
-        # partition_results$wt_ccm = list(wt_ccm)
-        igraph::E(wt_graph)$assembly_group <- partition_name
-        if (cell_group == "cell_state") {
-          igraph::V(wt_graph)$name <- stringr::str_c(partition_name, igraph::V(wt_graph)$name, sep = "-")
-        } else {
-          igraph::V(wt_graph)$name <- igraph::V(wt_graph)$name
-        }
-        partition_results$wt_graph <- list(wt_graph)
-
-        # partition_results$wt_state_graph_plot = list(plot_state_graph_annotations(wt_ccm, wt_graph,
-        #                                                                           color_nodes_by = "timepoint",
-        #                                                                           group_nodes_by="cell_type_sub",
-        #                                                                           edge_weights = "support",
-        #                                                                           hide_unlinked_nodes = FALSE))
-      } else {
-        partition_results$wt_graph <- list(NA)
-        partition_results$wt_state_graph_plot <- list(NA)
-      }
-
-      message("Starting mutant fits...")
-      perturb_models_tbl <- suppressWarnings(fit_mt_models(cds,
-        sample_group = sample_group,
-        cell_group = cell_group,
-        main_model_formula_str = main_model_formula_str,
-        nuisance_model_formula_str = nuisance_model_formula_str,
-        start_time = start_time,
-        stop_time = stop_time,
-        interval_col = interval_col,
-        ctrl_ids = ctrl_ids,
-        mt_ids = mt_ids,
-        sparsity_factor = sparsity_factor,
-        perturbation_col = perturbation_col,
-        verbose = verbose,
-        num_threads = num_threads,
-        backend = backend,
-        keep_ccs = keep_ccs,
-        batch_col = batch_col,
-        # edge_allowlist = edge_allowlist,
-        vhat_method = vhat_method,
-        num_bootstraps = num_bootstraps,
-        embryo_size_factors = embryo_size_factors
-      ))
-
-      perturb_models_tbl <- perturb_models_tbl %>% filter(!is.na(perturb_ccm))
-
-      if (is.null(perturb_models_tbl)) {
-        partition_results$wt_graph <- list(NA)
-        partition_results$mt_graph <- list(NA)
-        partition_results$perturbation_effects <- list(NA)
-        partition_results$wt_state_graph_plot <- list(NA)
-        partition_results$mt_state_graph_plot <- list(NA)
-        return(partition_results)
-        # stop("Error: fit_mt_models() failed")
-      }
-
-      perturb_models_tbl <- assess_perturbation_effects(wt_ccm,
-        perturb_models_tbl,
-        q_val = q_val,
-        start_time = start_time,
-        stop_time = stop_time,
-        # perturbation_col = perturbation_col,
-        interval_col = interval_col,
-        log_abund_detection_thresh = log_abund_detection_thresh,
-        min_lfc = min_lfc,
-        verbose = verbose,
-        newdata = newdata
-      )
-
-      # this makes a prediction for every measured timepoint
-      # this is for useful to save for plotting later
-      perturb_models_tbl <- perturb_models_tbl %>%
-        mutate(perturbation_table = purrr::map(
-          .f = purrr::possibly(get_perturbation_effects),
-          .x = perturb_ccm,
-          interval_col = interval_col,
-          newdata = newdata
-        ))
-
-
-      message("Assembling mutant graphs...")
-      mt_graph <- assemble_mt_graph(wt_ccm,
-        perturb_models_tbl,
-        newdata = newdata,
-        start_time = start_time,
-        stop_time = stop_time,
-        interval_col = interval_col,
-        links_between_components = links_between_components,
-        # perturbation_col = perturbation_col,
-        # edge_allowlist = edge_allowlist,
-        component_col = component_col,
-        verbose = verbose
-      )
-
-      # partition_results$wt_ccm = list(wt_ccm)
-      if (is.null(mt_graph) == FALSE) {
-        igraph::E(mt_graph)$assembly_group <- partition_name
-
-        if (cell_group == "cell_state") {
-          igraph::V(mt_graph)$name <- stringr::str_c(partition_name, igraph::V(mt_graph)$name, sep = "-")
-        } else {
-          igraph::V(mt_graph)$name <- igraph::V(mt_graph)$name
-        }
-        merge_wt_graph_edges <- igraph::as_data_frame(wt_graph)
-        merge_mt_graph_edges <- igraph::as_data_frame(mt_graph)
-
-        merge_wt_graph_edges <- merge_wt_graph_edges %>% filter(to %in% merge_mt_graph_edges$to == FALSE) # exclude WT edges to nodes that have at least one mutant-supported parent
-
-        merge_wt_graph_nodes <- igraph::as_data_frame(wt_graph, what = "vertices")
-        merge_mt_graph_nodes <- igraph::as_data_frame(mt_graph, what = "vertices")
-
-        if (cell_group == "cell_state") {
-          merge_annotated_graph_nodes <- data.frame(name = stringr::str_c(partition_name, row.names(wt_ccm@ccs), sep = "-"))
-        } else {
-          merge_annotated_graph_nodes <- data.frame(name = row.names(wt_ccm@ccs))
-        }
-
-        merge_annotated_graph_nodes <- left_join(merge_annotated_graph_nodes, merge_mt_graph_nodes)
-
-        mt_only <- setdiff(merge_mt_graph_edges %>% select(from, to), merge_wt_graph_edges %>%
-          select(from, to)) %>% as.data.frame()
-
-
-        # merge_wt_graph_edges doesn't have the assembly group name
-        merge_graph_annotated <- left_join(merge_wt_graph_edges, merge_mt_graph_edges, by = c("from", "to", "assembly_group"))
-        merge_graph_annotated <- merge_graph_annotated %>% select(-support)
-
-        # BREAK
-        merge_graph_annotated <- rbind(
-          merge_graph_annotated,
-          merge_mt_graph_edges %>% inner_join(mt_only)
-        )
-        merge_graph_annotated <- igraph::graph_from_data_frame(merge_graph_annotated, vertices = merge_annotated_graph_nodes)
-        merge_graph_annotated <- platt:::break_cycles_in_state_transition_graph(merge_graph_annotated, "total_perturb_path_score_supporting")
-
-        mt_graph <- merge_graph_annotated
-
-        partition_results$mt_graph <- list(mt_graph)
-        perturbation_effects <- perturb_models_tbl %>%
-          dplyr::select(perturb_name, perturb_summary_tbl) %>%
-          tidyr::unnest(perturb_summary_tbl)
-
-        perturbation_effects$cell_group <- stringr::str_c(partition_name, perturbation_effects$cell_group, sep = "-")
-        perturbation_effects <- perturbation_effects %>% tidyr::nest(perturb_summary_tbl = !perturb_name)
-        partition_results$perturbation_effects <- list(perturbation_effects)
-
-        perturbation_table <- perturb_models_tbl %>%
-          dplyr::select(perturb_name, perturbation_table) %>%
-          tidyr::unnest(perturbation_table)
-        partition_results$perturbation_table <- list(perturbation_table)
-
-        # this is failing because cell state is not matching
-        # partition_results$mt_state_graph_plot = list(plot_state_graph_annotations(wt_ccm@ccs,
-        #                                                                         mt_graph,
-        #                                                                         label_nodes_by="global_cell_state",
-        #                                                                         #color_nodes_by = "timepoint",
-        #                                                                         group_nodes_by="cell_type_sub",
-        #                                                                         label_edges_by="support_label",
-        #                                                                         edge_weights = "num_perturbs_supporting",
-        #                                                                         hide_unlinked_nodes = TRUE))
-      } else {
-        partition_results$mt_graph <- list(NA)
-        partition_results$mt_state_graph_plot <- list(NA)
-        partition_results$perturbation_effects <- list(NA)
-        partition_results$perturbation_table <- list(NA)
-      }
-      partition_results$mt_graph_denylist <- list(NA)
-      partition_results$mt_graph_denylist_plot <- list(NA)
-    },
-    error = function(e) {
-      print(e)
-      partition_results$wt_graph <- list(NA)
-      partition_results$mt_graph <- list(NA)
-      partition_results$perturbation_effects <- list(NA)
-      partition_results$wt_state_graph_plot <- list(NA)
-      partition_results$mt_state_graph_plot <- list(NA)
-      return(partition_results)
-    }
-  )
-
-  return(partition_results)
-}
-
 
 #' Fit Wild Type Model
 #'
@@ -723,10 +447,8 @@ fit_wt_model <- function(cds,
                          batch_col = "expt",
                          start_time = NULL,
                          stop_time = NULL,
-                         interval_step = 2,
                          log_abund_detection_thresh = -5,
                          keep_ccs = TRUE,
-                         q_val = 0.1,
                          edge_allowlist = NULL,
                          edge_denylist = NULL,
                          base_penalty = 1,
@@ -737,19 +459,22 @@ fit_wt_model <- function(cds,
                          penalize_by_distance = TRUE,
                          embryo_size_factors = NULL,
                          batches_excluded_from_assembly = c(),
-                         include_time_in_nuisance = FALSE, 
+                         include_time_in_nuisance = FALSE,
+                         min_penalty = 0.01,
+                         max_penalty = 1e+06,
+                         num_bootstraps = 10,
                          ...) {
   if (is.null(ctrl_ids)) {
     ctrl_ids <- unique(colData(cds)[[perturbation_col]])
-    ctrl_ids <- ctrl_ids[grepl("wt|ctrl", ctrl_ids)]
+    ctrl_ids <- ctrl_ids[grepl("wt|ctrl|reference", ctrl_ids)]
   }
 
   wt_cds <- cds[, colData(cds)[[perturbation_col]] %in% ctrl_ids]
-  
+
   if (is.null(batch_col) == FALSE) {
     wt_cds <- wt_cds[, colData(wt_cds)[[batch_col]] %in% batches_excluded_from_assembly == FALSE]
   }
-  
+
 
   if (ncol(wt_cds) == 0) {
     message("No control cells. Skipping...")
@@ -791,7 +516,7 @@ fit_wt_model <- function(cds,
       colData(wt_ccs)[[batch_col]] <- as.factor(colData(wt_ccs)[[batch_col]])
     }
   }
-  
+
   if (is.null(main_model_formula_str)) {
     main_model_formula_str <- build_interval_formula(wt_ccs,
       interval_var = interval_col,
@@ -804,11 +529,11 @@ fit_wt_model <- function(cds,
     nuisance_model_formula_str_xxx <- stringr::str_replace_all(nuisance_model_formula_str, "~", "")
     full_model_formula_str <- paste("~", nuisance_model_formula_str_xxx, "+", main_model_formula_str_xxx)
 
-    # make these formulas the same 
+    # make these formulas the same
     if (include_time_in_nuisance) {
-      nuisance_model_formula_str = full_model_formula_str
+      nuisance_model_formula_str <- full_model_formula_str
     }
-    
+
     message(paste("Fitting wild type model with main effects:", full_model_formula_str))
     message(paste("Nuisance effects:", nuisance_model_formula_str))
   }
@@ -817,7 +542,6 @@ fit_wt_model <- function(cds,
   wt_ccm <- new_cell_count_model(wt_ccs,
     main_model_formula_str = full_model_formula_str,
     nuisance_model_formula_str = nuisance_model_formula_str,
-    # allowlist = initial_pcor_graph(wt_ccs),
     vhat_method = vhat_method,
     allowlist = edge_allowlist,
     denylist = edge_denylist,
@@ -828,6 +552,9 @@ fit_wt_model <- function(cds,
     verbose = verbose,
     penalize_by_distance = penalize_by_distance,
     # covariance_type="spherical",
+    min_penalty = min_penalty,
+    max_penalty = max_penalty,
+    num_bootstraps = num_bootstraps,
     ...
   )
 
@@ -850,7 +577,7 @@ fit_wt_model <- function(cds,
 #' @param cell_group A grouping variable for cells (not used directly in this function).
 #' @param newdata A tibble containing new data for predictions (default: empty tibble).
 #' @param main_model_formula_str A string specifying the main model formula (default: NULL).
-#' @param num_breaks Number of breaks for discretizing continuous variables (default: 4).
+#' @param num_time_breaks Number of breaks for discretizing continuous variables (default: 4).
 #' @param nuisance_model_formula_str A string specifying the nuisance model formula (default: "~1").
 #' @param ctrl_ids A vector of control IDs (default: NULL, automatically inferred).
 #' @param mt_ids A vector of mitochondrial IDs (default: NULL).
@@ -891,7 +618,6 @@ assemble_wt_graph <- function(cds,
                               cell_group,
                               newdata = tibble(),
                               main_model_formula_str = NULL,
-                              num_breaks = 4,
                               nuisance_model_formula_str = "~1",
                               ctrl_ids = NULL,
                               mt_ids = NULL,
@@ -902,13 +628,17 @@ assemble_wt_graph <- function(cds,
                               start_time = NULL,
                               stop_time = NULL,
                               interval_step = 2,
-                              links_between_components = c("ctp", "none", "strongest-pcor", "strong-pcor"),
+                              links_between_components = c("none", "ctp", "strongest-pcor", "strong-pcor"),
                               log_abund_detection_thresh = -5,
                               q_val = 0.1,
+                              min_interval = 4,
+                              max_interval = 24,
+                              min_pathfinding_lfc = 0,
                               break_cycles = TRUE,
                               edge_allowlist = NULL,
                               edge_denylist = NULL,
                               component_col = "partition",
+                              force_allowlist = FALSE,
                               verbose = FALSE) {
   if (is.null(ctrl_ids)) {
     ctrl_ids <- unique(colData(cds)[[perturbation_col]])
@@ -941,18 +671,51 @@ assemble_wt_graph <- function(cds,
     stop_time = stop_time,
     interval_col = interval_col,
     interval_step = interval_step,
+    min_interval = min_interval,
+    max_interval = max_interval,
+    min_pathfinding_lfc = min_pathfinding_lfc,
     log_abund_detection_thresh = log_abund_detection_thresh,
     q_val = q_val,
     links_between_components = links_between_components,
     edge_allowlist = edge_allowlist,
     edge_denylist = edge_denylist,
     components = component_col,
-    newdata = newdata
+    newdata = newdata,
+    force_allowlist = force_allowlist
   )
   if (break_cycles) {
     print("breaking cycles in control timeseries graph...")
     wt_state_transition_graph <- platt:::break_cycles_in_state_transition_graph(wt_state_transition_graph, "support")
   }
+
+  # ensure edges again
+  if (!is.null(edge_allowlist)) {
+    # Add missing edges from edge_allowlist
+    current_edges <- igraph::as_data_frame(wt_state_transition_graph, what = "edges") %>% select(from, to)
+    missing_edges <- anti_join(edge_allowlist, current_edges, by = c("from", "to"))
+    if (nrow(missing_edges) > 0) {
+      # Add missing edges with default support value
+      for (i in seq_len(nrow(missing_edges))) {
+        wt_state_transition_graph <- igraph::add_edges(
+          wt_state_transition_graph,
+          c(missing_edges$from[i], missing_edges$to[i]),
+          attr = list(support = NA)
+        )
+      }
+    }
+  }
+
+  if (!is.null(edge_denylist)) {
+    # Remove edges in edge_denylist
+    edges_to_remove <- igraph::as_data_frame(wt_state_transition_graph, what = "edges") %>%
+      inner_join(edge_denylist, by = c("from", "to"))
+    if (nrow(edges_to_remove) > 0) {
+      vp <- as.vector(t(as.matrix(edges_to_remove[, c("from", "to")])))
+      edge_ids <- igraph::get_edge_ids(wt_state_transition_graph, vp)
+      wt_state_transition_graph <- igraph::delete_edges(wt_state_transition_graph, edge_ids)
+    }
+  }
+
 
   return(wt_state_transition_graph)
 }
@@ -1118,16 +881,44 @@ fit_mt_models <- function(cds,
   return(perturb_models_tbl)
 }
 
-#' assembles a graph using the perturbation data
+#' Assemble mutant transition graph from perturbation models
+#'
+#' Constructs a mutant supergraph by combining a WT graph with perturbation
+#' models, with optional cycle breaking.
+#'
+#' @param ref_ccs Reference CCS object used for WT context.
+#' @param wt_graph WT transition graph (igraph).
+#' @param perturb_models_tbl Tibble of perturbation models, typically from
+#'   `fit_mt_models()` / `assess_perturbation_effects()`.
+#' @param interval_col Character. Column name in `colData(ref_ccs@cds)` with
+#'   time values. Default is "timepoint".
+#' @param start_time Numeric. Start time for graph assembly; defaults to min
+#'   observed time.
+#' @param stop_time Numeric. Stop time for graph assembly; defaults to max
+#'   observed time.
+#' @param interval_step Numeric. Step size for time discretization. Default is 2.
+#' @param links_between_components Character. Strategy for linking components.
+#' @param log_abund_detection_thresh Numeric. Log abundance threshold.
+#' @param q_val Numeric. Q-value threshold for perturbation effects.
+#' @param newdata Tibble. Optional covariates for effect estimation.
+#' @param break_cycles Logical. Whether to remove cycles in the assembled graph.
+#' @param component_col Character. Column name defining components.
+#' @param edge_allowlist Optional allowlist for edges.
+#' @param edge_denylist Optional denylist for edges.
+#' @param verbose Logical. Emit progress messages.
+#'
+#' @return An igraph mutant supergraph.
+#'
 #' @export
-assemble_mt_graph <- function(wt_ccm,
+assemble_mt_graph <- function(ref_ccs,
+                              wt_graph,
                               perturb_models_tbl,
                               interval_col = "timepoint",
                               # perturbation_col = "knockout",
                               start_time = NULL,
                               stop_time = NULL,
                               interval_step = 2,
-                              links_between_components = "none",
+                              links_between_components = c("none", "ctp", "strongest-pcor", "strong-pcor"),
                               log_abund_detection_thresh = -5,
                               q_val = 0.1,
                               newdata = tibble(),
@@ -1136,11 +927,11 @@ assemble_mt_graph <- function(wt_ccm,
                               edge_allowlist = NULL,
                               edge_denylist = NULL,
                               verbose = FALSE) {
-  if (is.null(wt_ccm) || is.na(wt_ccm)) {
-    stop("No control timeseries cell count model. Skipping.")
-  }
+  # if (is.null(wt_ccm) || is.na(wt_ccm)) {
+  #   stop("No control timeseries cell count model. Skipping.")
+  # }
 
-  wt_cds <- wt_ccm@ccs@cds
+  wt_cds <- ref_ccs@cds
 
   timepoints <- unique(colData(wt_cds)[[interval_col]])
   timepoints <- timepoints[!is.na(timepoints)]
@@ -1152,7 +943,7 @@ assemble_mt_graph <- function(wt_ccm,
     stop_time <- max(timepoints)
   }
 
-  if (nrow(wt_ccm@ccs) <= 1) {
+  if (nrow(ref_ccs) <= 1) {
     stop("Control timeseries model has only a single cell type. Skipping.")
   }
 
@@ -1163,7 +954,9 @@ assemble_mt_graph <- function(wt_ccm,
     stop("No valid perturbation models.")
   }
 
-  mutant_supergraph <- assemble_transition_graph_from_perturbations(wt_ccm,
+  mutant_supergraph <- assemble_transition_graph_from_perturbations(
+    ref_ccs,
+    wt_graph,
     perturb_models_tbl,
     start_time = start_time,
     stop_time = stop_time,
@@ -1179,7 +972,7 @@ assemble_mt_graph <- function(wt_ccm,
     components = component_col,
     verbose = verbose
   )
-  if (break_cycles) {
+  if (break_cycles & inherits(mutant_supergraph, "igraph")) {
     print("breaking cycles in perturbation graph...")
     mutant_supergraph <- platt:::break_cycles_in_state_transition_graph(mutant_supergraph, "total_perturb_path_score_supporting")
   }
@@ -1188,358 +981,19 @@ assemble_mt_graph <- function(wt_ccm,
 }
 
 
-default_resolution_fun <- function(num_cells, min_res = 5e-6, max_res = 1e-5, max_num_cells = NULL) {
-  if (is.null(max_num_cells)) {
-    max_num_cells <- num_cells
-  }
-  resolution <- approxfun(c(0, log10(max_num_cells)), c(min_res, max_res))(log10(num_cells))
-  reflected_resolution <- (max_res - resolution) + min_res
-  return(reflected_resolution)
-}
-
-
-#' @export
-subcluster_cds <- function(cds,
-                           recursive_subcluster = FALSE,
-                           partition_name = NULL,
-                           num_dim = NULL,
-                           max_components = 3,
-                           resolution_fun = NULL,
-                           max_num_cells = NULL,
-                           min_res = 5e-6,
-                           max_res = 1e-5,
-                           cluster_k = 20,
-                           num_threads = 1) {
-  message("Clustering all cells")
-
-  if (is.null(max_num_cells)) {
-    max_num_cells <- ncol(cds)
-  }
-
-  if (is.null(resolution_fun)) {
-    resolution_fun <- function(num_cells) {
-      resolution <- approxfun(c(0, log10(max_num_cells)), c(min_res, max_res))(log10(num_cells))
-      reflected_resolution <- (max_res - resolution) + min_res
-      return(reflected_resolution)
-    }
-    # resolution_fun(min_res)
-  }
-
-  partition_resolution <- resolution_fun(ncol(cds))
-  message(paste("Clustering", ncol(cds), "cells at resolution =", partition_resolution))
-  cds <- monocle3::cluster_cells(cds, resolution = partition_resolution, k = cluster_k)
-  colData(cds)$cluster <- monocle3::clusters(cds)
-  colData(cds)$res <- partition_resolution
-  partitions <- unique(monocle3::partitions(cds))
-
-  # if (length(partitions) > 1) {
-  #   message(paste0("This could be split up further into more partitions. Num partitions = ", length(partitions)))
-  # }
-
-  # if we want to recursively subcluster
-  if (length(partitions) > 1 & recursive_subcluster) {
-    partition_res <- lapply(partitions, function(partition) {
-      if (is.null(partition_name)) {
-        next_partition_name <- partition
-      } else {
-        next_partition_name <- paste0(partition_name, "_", partition)
-      }
-      print(next_partition_name)
-      message(paste("Constructing sub-UMAP for partition", next_partition_name))
-      cds <- cds[, monocle3::partitions(cds) == partition]
-
-      RhpcBLASctl::blas_set_num_threads(num_threads)
-      RhpcBLASctl::omp_set_num_threads(num_threads)
-
-      cds <- suppressMessages(suppressWarnings(preprocess_cds(cds))) %>%
-        align_cds(residual_model_formula_str = "~log.n.umi") %>%
-        suppressMessages(suppressWarnings(reduce_dimension(
-          max_components = max_components,
-          preprocess_method = "Aligned",
-          umap.fast_sgd = TRUE,
-          cores = num_threads
-        )))
-
-      RhpcBLASctl::blas_set_num_threads(1)
-      RhpcBLASctl::omp_set_num_threads(1)
-
-      cds <- subcluster_cds(cds,
-        partition_name = next_partition_name,
-        recursive_subcluster = recursive_subcluster,
-        num_dim = num_dim,
-        max_components = max_components,
-        resolution_fun = resolution_fun,
-        max_num_cells = max_num_cells,
-        min_res = min_res,
-        max_res = max_res,
-        cluster_k = cluster_k
-      )
-
-      # otherwise sometimes the matrix columns dim don't match when
-      # trying to keep the reduced dims in the combine
-      reducedDims(cds)$PCA <- NULL
-      reducedDims(cds)$Aligned <- NULL
-      cds
-    })
-    # undebug(combine_cds)
-
-    cds <- combine_cds(partition_res, keep_reduced_dims = T)
-  } else {
-    # save the umap coordinates
-    partion_umap_coords <- reducedDims(cds)[["UMAP"]]
-    num_components <- dim(partion_umap_coords)[[2]]
-    for (i in 1:num_components) {
-      name <- paste0("partition_umap", num_components, "d_", i)
-      colData(cds)[[name]] <- reducedDims(cds)[["UMAP"]][, i]
-    }
-
-    # if it doesn't have an error, then it hasn't gone through combine cds
-    has_partitions <- tryCatch(monocle3::partitions(cds),
-      error = function(e) {
-        NULL
-      }
-    )
-
-    if (!is.null(has_partitions)) {
-      if (is.null(partition_name)) {
-        colData(cds)$partition <- monocle3::partitions(cds)
-        colData(cds)$cluster <- monocle3::clusters(cds)
-        colData(cds)$cell_state <- monocle3::clusters(cds)
-      } else {
-        colData(cds)$partition <- as.character(partition_name) #
-        # colData(cds)$partition = paste0(partition_name, "_",  monocle3::partitions(cds))
-        colData(cds)$cluster <- monocle3::clusters(cds)
-        colData(cds)$cell_state <- paste0(partition_name, "-", monocle3::clusters(cds))
-      }
-    }
-  }
-
-  return(cds)
-}
-
-
-# Need to convert the cluster IDs in each graph to cell_state IDs (which are what we'll use in the final model)
-convert_graph_ids <- function(state_graph, partition, cluster_to_state_id_tbl, support_col = "support") {
-  if (is.null(state_graph)) {
-    return(NA)
-  }
-  # if (is.na(state_graph))
-  #  return (NA)
-  if (igraph::is.igraph(state_graph) == FALSE) {
-    return(NA)
-  }
-
-  # cluster_to_state_id_tbl = cluster_to_state_id_tbl %>% filter(grepl(paste("^",partition,"-", sep=""), cell_state))
-
-  # cluster_to_state_id_tbl = colData(cds)[,c("cluster", "cell_state")] %>% as_tibble() %>% distinct()
-  state_graph <- igraph::as_data_frame(state_graph)
-  state_graph$to <- as.character(state_graph$to)
-  state_graph$from <- as.character(state_graph$from)
-  state_graph <- left_join(state_graph, cluster_to_state_id_tbl, by = c("from" = "cluster")) %>%
-    dplyr::select(-from) %>%
-    dplyr::rename(from = cell_state)
-  state_graph <- left_join(state_graph, cluster_to_state_id_tbl, by = c("to" = "cluster")) %>%
-    dplyr::select(-to) %>%
-    dplyr::rename(to = cell_state)
-  state_graph <- state_graph[, c("from", "to", support_col)]
-  state_graph <- igraph::graph_from_data_frame(state_graph, directed = TRUE)
-}
-
-# if you have saved partition coords, can reconstruct sub cdss
-# still need to cluster them
-
-get_partition_cds <- function(cds,
-                              partition_id,
-                              partition_col = "pcor_cluster",
-                              umap_prefix = "partition_umap3d_") {
-  coldata <- colData(cds) %>% as.data.frame()
-  cell_ids <- rownames(coldata %>% filter(!!sym(partition_col) == partition_id))
-  # subset to just that partition
-  partition_cds <- cds[, cell_ids]
-  # change to sub umap coords
-  curr_umap_matrix <- reducedDim(partition_cds, type = "UMAP")
-  umap_dims <- dim(curr_umap_matrix)[2]
-  umap_names <- paste0(umap_prefix, 1:umap_dims)
-
-  new_umap_matrix <- coldata %>%
-    select(all_of(umap_names)) %>%
-    as.matrix()
-  reducedDims(partition_cds)[["UMAP"]] <- new_umap_matrix[rownames(curr_umap_matrix), ]
-
-
-  return(partition_cds)
-}
-
-
-adjust_time_stage <- function(cds) {
-  staging_df <- colData(cds) %>%
-    as.data.frame() %>%
-    select(cell, embryo, expt, timepoint, mean_nn_time) %>%
-    as_tibble()
-  staging_df <- staging_df %>% mutate(timepoint = as.numeric(timepoint))
-
-  staging_model <- lm(mean_nn_time ~ as.numeric(timepoint) * expt, data = staging_df)
-  staging_df$predicted_timepoint <- predict(staging_model, newdata = staging_df)
-
-  colData(cds)$adjusted_timepoint <- staging_df$predicted_timepoint
-  return(cds)
-}
-
-assign_cell_states <- function(comb_res) {
-  cell_state_assignments <- comb_res %>%
-    select(data) %>%
-    tidyr::unnest(data)
-  cell_state_assignments$cluster <- as.character(cell_state_assignments$cluster)
-  cell_state_assignments <- cell_state_assignments %>%
-    distinct() %>%
-    as.data.frame(stringsAsFactors = FALSE)
-  # row.names(cell_state_assignments) = cell_state_assignments$cell
-  # comb_res = sub_partition_cds(comb_sample_cds)
-
-  cell_state_assignments <- cell_state_assignments %>% mutate(partition = stringr::str_split_fixed(cell_state, "-", n = 2)[, 1])
-  row.names(cell_state_assignments) <- cell_state_assignments$cds_row_id
-
-  return(cell_state_assignments)
-}
-
-# this cds was clustered/has partitions, but i only want to run assembly on 1
-# partition
-# wrapper function for purrr use cases
-run_assembly <- function(cds,
-                         partition_group,
-                         interval_col = "timepoint",
-                         recluster = FALSE,
-                         recursive_subcluster = FALSE,
-                         ...) {
-  part_cds <- get_partition_cds(cds, partition_group)
-  partition_results <- assemble_partition(part_cds,
-    recluster = recluster,
-    recursive_subcluster = recursive_subcluster,
-    interval_col = interval_col,
-    partition_name = partition_group,
-    ...
-  )
-  return(partition_results)
-}
-
-
-
-# wrapper function to split it up
-# because i can't hold comb_cds in memory
-
-run_partition_assembly <- function(wt_cds,
-                                   mt_cds,
-                                   partition,
-                                   coemb = FALSE,
-                                   resolution_fun = NULL,
-                                   max_num_cells = NULL,
-                                   min_res = 5e-6,
-                                   max_res = 1e-5,
-                                   ...) {
-  wt_i_cds <- wt_cds[, colData(wt_cds)$partition == partition]
-  mt_i_cds <- mt_cds[, replace_na(colData(mt_cds)$partition == partition, F)]
-
-  # my mt cds is wrong
-
-  comb_i_cds <- combine_cds(list(wt_i_cds, mt_i_cds), keep_reduced_dims = T)
-
-  if (coemb) {
-    comb_i_cds <- comb_i_cds %>%
-      preprocess_cds(num_dim = 50) %>%
-      align_cds(residual_model_formula_str = "~log.n.umi") %>%
-      reduce_dimension(max_components = 3)
-  } else {
-    comb_i_cds <- get_partition_cds(comb_i_cds, partition)
-  }
-
-  # remove outliers
-  # comb_i_cds = drop_outlier_cells(comb_i_cds)
-
-  # recursively sub cluster
-  comb_i_cds <- subcluster_cds(comb_i_cds,
-    recursive_subcluster = T,
-    partition_name = partition,
-    num_dim = NULL,
-    max_components = 3,
-    resolution_fun = resolution_fun,
-    max_num_cells = max_num_cells,
-    min_res = min_res,
-    max_res = max_res
-  )
-
-  partitions <- unique(colData(comb_i_cds)$partition)
-
-  comb_res <- lapply(partitions, function(p) {
-    comb_p_cds <- get_partition_cds(comb_i_cds, p)
-
-    partition_results <- assemble_partition(comb_p_cds,
-      recluster = T,
-      recursive_subcluster = F,
-      interval_col = "timepoint",
-      partition_name = p,
-      max_num_cells = max_num_cells,
-      min_res = min_res,
-      max_res = max_res,
-      ...
-    )
-    partition_results
-  })
-
-  comb_res <- bind_rows(comb_res)
-
-  return(comb_res)
-}
-
-
-run_cds_assembly <- function(cds,
-                             resolution_fun = NULL,
-                             max_num_cells = NULL,
-                             min_res = 5e-6,
-                             max_res = 1e-5,
-                             recluster = TRUE,
-                             ...) {
-  partitions <- unique(colData(cds)$partition)
-
-  comb_res <- lapply(partitions, function(p) {
-    comb_p_cds <- get_partition_cds(cds, p)
-
-    partition_results <- assemble_partition(comb_p_cds,
-      recluster = recluster,
-      recursive_subcluster = F,
-      interval_col = "timepoint",
-      cell_group = "cell_state",
-      partition_name = p,
-      max_num_cells = max_num_cells,
-      min_res = min_res,
-      max_res = max_res,
-      ...
-    )
-    partition_results
-  })
-
-  comb_res <- bind_rows(comb_res)
-
-  return(comb_res)
-}
-
+#' Categorize genetic requirements by cell group
 #'
-#' @export
-collect_genotype_effects <- function(ccm, newdata = tibble()) {
-  if (nrow(newdata) > 0) {
-    newdata_wt <- cross_join(tibble(knockout = FALSE), newdata)
-    newdata_mt <- cross_join(tibble(knockout = FALSE), newdata)
-  } else {
-    newdata_mt <- newdata_wt <- tibble(knockout = FALSE)
-  }
-
-  control_abund <- estimate_abundances(ccm, newdata_wt)
-  knockout_abund <- estimate_abundances(ccm, newdata_mt)
-  genotype_comparison_tbl <- compare_abundances(ccm, control_abund, knockout_abund)
-}
-
-
-#' This function looks at the effects of each perturbation to assemble a list
-#' of genes required by each cell type
+#' Summarizes perturbation effects to identify cell groups that are directly or
+#' indirectly lost for each perturbation, using a state transition graph.
+#'
+#' @param perturb_ccm_tbl Tibble of perturbation models with a
+#'   `perturb_summary_tbl` column.
+#' @param state_graph State transition graph (igraph) defining relationships
+#'   among cell groups.
+#'
+#' @return A tibble with per-perturbation lists of directly and indirectly lost
+#'   cell groups.
+#'
 #' @export
 categorize_genetic_requirements <- function(perturb_ccm_tbl, state_graph) {
   lost_cell_groups <- perturb_ccm_tbl %>%
@@ -1592,12 +1046,12 @@ categorize_genetic_requirements <- function(perturb_ccm_tbl, state_graph) {
   direct_requirements <- lost_cell_groups %>%
     select(directly_lost_cell_groups, perturb_name) %>%
     tidyr::unnest(directly_lost_cell_groups) %>%
-    rename(id = directly_lost_cell_groups) %>%
+    dplyr::rename(id = directly_lost_cell_groups) %>%
     mutate(perturb_effect = "direct")
   indirect_requirements <- lost_cell_groups %>%
     select(indirectly_lost_cell_groups, perturb_name) %>%
     tidyr::unnest(indirectly_lost_cell_groups) %>%
-    rename(id = indirectly_lost_cell_groups) %>%
+    dplyr::rename(id = indirectly_lost_cell_groups) %>%
     mutate(perturb_effect = "indirect")
 
   requirements <- bind_rows(direct_requirements, indirect_requirements) %>% arrange(id)
@@ -1605,18 +1059,6 @@ categorize_genetic_requirements <- function(perturb_ccm_tbl, state_graph) {
   # node_direct_perturbs = dplyr::setdiff(node_direct_perturbs, node_indirect_perturbs)
 }
 # debug(categorize_genetic_requirements)
-
-
-#' extract a single ccm from perturb_models_tbl
-#' @param perturb_models_tbl tibble of perturbation results
-#' @param perturb_name which perturbation to select out
-get_perturb_ccm <- function(perturb_models_tbl, perturb_name) {
-  perturb_ccm <- perturb_models_tbl %>%
-    filter(perturb_name == perturb_name) %>%
-    pull(perturb_ccm)
-  perturb_ccm <- perturb_ccm[[1]]
-  return(perturb_ccm)
-}
 
 
 #' Fit a Subset of Genotype Cell Cycle Models (CCM)
@@ -1672,67 +1114,446 @@ fit_subset_genotype_ccm <- function(ccm, umap_space = NULL, ...) {
 }
 
 
-
-
-
-construct_platt_graph <- function(cds,
-                                  partition_name,
-                                  sample_group,
-                                  comb_cds,
-                                  perturbation_col = "perturbation",
-                                  interval_col = "timepoint",
-                                  component_col = "assembly_group",
-                                  ctrl_ids = c(),
-                                  num_threads = 6,
-                                  k = 15,
-                                  resolution = NULL,
-                                  edge_allowlist = NULL,
-                                  batch_col = "expt",
-                                  newdata = tibble(),
-                                  batches_excluded_from_assembly = c()) {
-  cds <- cluster_cells(cds, random_seed = 42, res = resolution, k = k)
-  colData(cds)$cell_state <- monocle3:::clusters(cds)
-
-  res_cluster <- assemble_partition(cds,
-    partition_name = partition_name,
-    sample_group = sample_group,
-    cell_group = cell_group,
-    interval_col = interval_col,
-    component_col = component_col,
-    perturbation_col = perturbation_col,
-    ctrl_ids = ctrl_ids,
-    num_threads = num_threads,
-    batch_col = batch_col,
-    newdata = newdata,
-    batches_excluded_from_assembly = batches_excluded_from_assembly
-  )
-
-  contract_graph <- platt::contract_state_graph(ccs,
-    mt_graph = res_cluster$mt_graph[[1]],
-    group_nodes_by = "cell_type"
-  )
-
-  global_wt_graph_edge_allowlist <- igraph::as_data_frame(contract_graph)
-  global_wt_graph_edge_allowlist <- global_wt_graph_edge_allowlist %>%
-    select(from, to) %>%
-    distinct()
-
-  res_cell_type <- assemble_partition(cds,
-    partition_name = partition_name,
-    sample_group = sample_group,
-    cell_group = cell_group,
-    interval_col = interval_col,
-    component_col = component_col,
-    perturbation_col = perturbation_col,
-    ctrl_ids = ctrl_ids,
-    num_threads = num_threads,
-    batch_col = batch_col,
-    newdata = newdata,
-    batches_excluded_from_assembly = batches_excluded_from_assembly,
-    edge_allowlist = global_wt_graph_edge_allowlist
-  )
-
-
-
-  return(res_cell_type)
+# Shape-preserving cubic interpolation (Fritsch-Carlson form, Fritsch-Butland derivatives). The
+# derivative at an interior knot is 0 wherever the two adjacent secants differ in sign or either is 0,
+# and their harmonic mean otherwise; end derivatives are the one-sided secants. Every knot derivative
+# then lies inside the Fritsch-Carlson monotonicity region, so the Hermite cubic is monotone on every
+# interval and therefore bounded by its two knots: an argmax over the interpolated grid always lands on a
+# knot. R's splinefun(method = "monoH.FC") does NOT give this for non-monotone data (it assigns a nonzero
+# slope at a local extremum and overshoots it), which is why it is not used here.
+monotone_hermite_interp <- function(x, y, xout) {
+  o <- order(x)
+  x <- x[o]
+  y <- y[o]
+  n <- length(x)
+  if (n == 1) {
+    return(rep(y, length(xout)))
+  }
+  d <- diff(y) / diff(x)
+  m <- numeric(n)
+  m[1] <- d[1]
+  m[n] <- d[n - 1]
+  if (n > 2) {
+    for (k in 2:(n - 1)) {
+      m[k] <- if (d[k - 1] * d[k] <= 0) 0 else 2 / (1 / d[k - 1] + 1 / d[k])
+    }
+  }
+  f <- stats::splinefunH(x, y, m)
+  f(pmin(pmax(xout, x[1]), x[n]))
 }
+
+#' Resolve which factor a marginal read-out should average over
+#'
+#' `"auto"` resolves to the fitted full model's own nuisance factor: the single term with recorded
+#' factor levels that is not `interval_col` (in practice the collection/batch column). It returns
+#' `NULL` when the model has no such term, so a caller that dispatches on the result falls back to a
+#' plain prediction -- a model without a nuisance factor has nothing to marginalise and is not affected
+#' by portal issue #53. Anything else, including `NULL`, is passed through unchanged, so an explicit
+#' column name still forces that factor and an explicit `NULL` still selects the pre-2026-09 read-out.
+#'
+#' @param ccm A `cell_count_model`.
+#' @param interval_col The interval variable, excluded from the candidates.
+#' @param arg The user's `marginalize_over` argument.
+#' @return A column name, or `NULL`.
+#' @export
+resolve_marginalize_over <- function(ccm, interval_col, arg = "auto") {
+  if (!identical(arg, "auto")) {
+    return(arg)
+  }
+  xlev <- ccm@model_aux[["full_model_xlevels"]]
+  candidates <- setdiff(names(xlev), interval_col)
+  if (length(candidates) == 0) {
+    return(NULL)
+  }
+  if (length(candidates) > 1) {
+    stop(
+      "marginalize_over = \"auto\" is ambiguous: the full model has more than one factor term (",
+      paste(candidates, collapse = ", "), "). Name the one to marginalise over, or pass NULL to ",
+      "predict at one level.",
+      call. = FALSE
+    )
+  }
+  candidates
+}
+
+#' Predict abundances over an interval, marginal by default
+#'
+#' Thin dispatcher used everywhere platt reads a kinetic curve off a fitted model. It resolves
+#' `marginalize_over` with [resolve_marginalize_over()] and then calls either
+#' [estimate_abundances_marginal()] (a nuisance factor exists; the default since portal issue #53) or
+#' `hooke::estimate_abundances_over_interval()` (no such factor, or an explicit `NULL`). Having one
+#' entry point is the point: a drawn curve and the table exported beside it cannot end up on different
+#' read-outs.
+#'
+#' @param ccm,start,stop,interval_col,interval_step,newdata As in
+#'   `hooke::estimate_abundances_over_interval()`.
+#' @param marginalize_over `"auto"` (default), a column name, or `NULL`. See
+#'   [resolve_marginalize_over()].
+#' @param ... Passed through to whichever estimator is used (e.g. `min_log_abund`).
+#' @export
+abundances_over_interval <- function(ccm,
+                                     start,
+                                     stop,
+                                     interval_col = "timepoint",
+                                     interval_step = 2,
+                                     newdata = tibble(),
+                                     marginalize_over = "auto",
+                                     ...) {
+  marginalize_over <- resolve_marginalize_over(ccm, interval_col, marginalize_over)
+  if (is.null(marginalize_over)) {
+    hooke:::estimate_abundances_over_interval(ccm, start, stop,
+      interval_col = interval_col, interval_step = interval_step, newdata = newdata, ...
+    )
+  } else {
+    estimate_abundances_marginal(ccm, start, stop,
+      interval_col = interval_col, interval_step = interval_step,
+      marginalize_over = marginalize_over, newdata = newdata, ...
+    )
+  }
+}
+
+#' Predict abundances over an interval, marginalising a nuisance factor over the observed design
+#'
+#' `hooke::estimate_abundances_over_interval()` predicts every point of the interval at ONE level of
+#' each factor that is not in `newdata` (the first level). When that factor is nested in the interval
+#' variable -- e.g. `collection_batch` in the reference atlas, where each batch was collected at one or
+#' two timepoints -- the reference level was never observed at most timepoints, the batch coefficients
+#' have absorbed part of the time trend, and the curve read at the reference level is an extrapolation
+#' (portal issue #53: 90/383 cell types "peak at 6 hpf").
+#'
+#' This function instead predicts, at each SAMPLED value of `interval_col`, at every level of
+#' `marginalize_over` that has samples there, and combines the predictions on the count scale with
+#' weights equal to the number of samples (default) or cells at that (interval, level) cell. This is the
+#' model's own fitted marginal over the observed design. Between sampled values the curve is filled by
+#' linear interpolation on the count scale, so an argmax over the grid always lands on a sampled value;
+#' the `sampled` column marks those rows. The design is read from `colData(ccm@ccs)`, so the ccs must be
+#' the one the model was fit on (same window, same controls).
+#'
+#' @param ccm A `cell_count_model`.
+#' @param start,stop Interval bounds (inclusive) for the grid.
+#' @param interval_col Column of the sample-level colData holding the interval variable.
+#' @param interval_step Grid step; sampled values not on the grid are added to it with a warning.
+#' @param marginalize_over Name of the factor to marginalise over (must be a term of the full model),
+#'   or `"auto"` (default) to use the model's own nuisance factor; see [resolve_marginalize_over()].
+#' @param newdata Optional tibble of other covariates (e.g. `tibble(knockout = FALSE)`); it is crossed
+#'   with the design and carried through as grouping columns.
+#' @param min_log_abund Floor applied by `hooke::estimate_abundances` to each per-level prediction
+#'   before mixing.
+#' @param weight_by `"samples"` (default) or `"cells"`.
+#' @param interpolation How grid points between sampled values are filled. Both options pass exactly
+#'   through the marginal value at every sampled point and are bounded by the two bracketing sampled
+#'   values, so an argmax over the grid always lands on a sampled value. `"monotone"` (default): a
+#'   shape-preserving cubic (Fritsch-Carlson with Fritsch-Butland derivatives) through the marginal
+#'   log-abundances, continuous in slope, so the curve is smooth. `"linear"`: linear on the
+#'   count scale, kinked at every sampled point. (Using the model's own spline for the interior shape
+#'   was tried and rejected: for the cell types whose time-versus-batch split landed on the spline the
+#'   interior shape is exactly the artifact, and it moved 150-250 of 383 peaks off sampled values with
+#'   overshoots up to 2x.)
+#' @return A tibble with the columns of `estimate_abundances_over_interval()` plus `sampled`.
+#' @export
+estimate_abundances_marginal <- function(ccm,
+                                         start,
+                                         stop,
+                                         interval_col = "timepoint",
+                                         interval_step = 2,
+                                         marginalize_over = "auto",
+                                         newdata = tibble(),
+                                         min_log_abund = -5,
+                                         weight_by = c("samples", "cells"),
+                                         interpolation = c("monotone", "linear")) {
+  weight_by <- match.arg(weight_by)
+  interpolation <- match.arg(interpolation)
+  assertthat::assert_that(is(ccm, "cell_count_model"))
+  marginalize_over <- resolve_marginalize_over(ccm, interval_col, marginalize_over)
+  assertthat::assert_that(!is.null(marginalize_over),
+    msg = "the full model has no factor term to marginalise over; call estimate_abundances_over_interval() instead")
+  xlev <- ccm@model_aux[["full_model_xlevels"]]
+  assertthat::assert_that(marginalize_over %in% names(xlev),
+    msg = paste0("'", marginalize_over, "' is not a factor term of the full model; terms with levels: ",
+      paste(names(xlev), collapse = ", ")))
+  sample_cd <- as.data.frame(colData(ccm@ccs))
+  assertthat::assert_that(ncol(ccm@ccs) > 0, msg = "ccm@ccs is empty; assign the cell_count_set the model was fit on")
+  assertthat::assert_that(all(c(interval_col, marginalize_over) %in% colnames(sample_cd)))
+
+  design <- tibble::tibble(
+    .iv = suppressWarnings(as.numeric(as.character(sample_cd[[interval_col]]))),
+    .lv = as.character(sample_cd[[marginalize_over]]),
+    .cells = Matrix::colSums(counts(ccm@ccs))
+  )
+  n_all <- nrow(design)
+  design <- design %>% filter(!is.na(.iv), .iv >= start, .iv <= stop)
+  dropped_levels <- setdiff(unique(design$.lv), xlev[[marginalize_over]])
+  if (length(dropped_levels) > 0) {
+    warning(length(dropped_levels), " level(s) of ", marginalize_over, " in the ccs are not in the fitted model and are ignored: ",
+      paste(dropped_levels, collapse = ", "))
+    design <- design %>% filter(.lv %in% xlev[[marginalize_over]])
+  }
+  assertthat::assert_that(nrow(design) > 0, msg = "no samples of the fitted design fall inside [start, stop]")
+  design <- design %>%
+    group_by(.iv, .lv) %>%
+    summarise(n_samples = dplyr::n(), n_cells = sum(.cells), .groups = "drop") %>%
+    mutate(.w = if (weight_by == "samples") n_samples else n_cells)
+
+  nd <- tibble::tibble(!!interval_col := design$.iv, !!marginalize_over := design$.lv)
+  extra_cols <- character(0)
+  if (nrow(newdata) > 0) {
+    newdata <- newdata[, setdiff(colnames(newdata), c(interval_col, marginalize_over)), drop = FALSE]
+    if (ncol(newdata) > 0) {
+      extra_cols <- colnames(newdata)
+      nd <- cross_join(nd, newdata)
+    }
+  }
+
+  pred <- hooke::estimate_abundances(ccm, newdata = nd, min_log_abund = min_log_abund)
+  pred <- pred %>%
+    mutate(.iv = as.numeric(.data[[interval_col]]), .lv = as.character(.data[[marginalize_over]])) %>%
+    left_join(design %>% select(.iv, .lv, .w), by = c(".iv", ".lv"))
+
+  sampled <- pred %>%
+    group_by(across(all_of(c("cell_group", ".iv", extra_cols)))) %>%
+    summarise(
+      log_abund = log(sum(.w * exp(log_abund)) / sum(.w)),
+      log_abund_se = sqrt(sum(.w * log_abund_se^2) / sum(.w)),
+      log_abund_sd = dplyr::first(log_abund_sd),
+      .groups = "drop"
+    )
+
+  grid <- seq(start, stop, interval_step)
+  sampled_vals <- sort(unique(sampled$.iv))
+  off_grid <- setdiff(sampled_vals, grid)
+  if (length(off_grid) > 0) {
+    message("sampled ", interval_col, " values not on the interval grid were added to it: ",
+      paste(off_grid, collapse = ", "))
+    grid <- sort(union(grid, off_grid))
+  }
+
+  interp_one <- function(df) {
+    df <- df[order(df$.iv), , drop = FALSE]
+    if (nrow(df) == 1) {
+      la <- rep(df$log_abund, length(grid))
+    } else if (interpolation == "linear") {
+      la <- log(stats::approx(df$.iv, exp(df$log_abund), xout = grid, rule = 2)$y)
+    } else {
+      la <- monotone_hermite_interp(df$.iv, df$log_abund, grid)
+    }
+    se <- if (nrow(df) == 1) rep(df$log_abund_se, length(grid)) else stats::approx(df$.iv, df$log_abund_se, xout = grid, rule = 2)$y
+    tibble::tibble(!!interval_col := grid, log_abund = pmax(la, min_log_abund), log_abund_se = se,
+      log_abund_sd = df$log_abund_sd[1], sampled = grid %in% df$.iv)
+  }
+  out <- sampled %>%
+    group_by(across(all_of(c("cell_group", extra_cols)))) %>%
+    group_modify(~ interp_one(.x)) %>%
+    ungroup() %>%
+    select(all_of(c(interval_col, extra_cols)), cell_group, log_abund, log_abund_se, log_abund_sd, sampled)
+  out
+}
+
+#' Peak time of a kinetic curve, interpolated off the sampled grid
+#'
+#' The exported curve is shape-preserving, so it cannot rise above its knots and its argmax is always
+#' AT a sampled timepoint. That is a poor estimate of *when* a cell type peaks once samples are 12-24 h
+#' apart: held out one knot at a time across the atlas, snapping to the nearest sampled value misses the
+#' true peak by a median of 12 h, against 4 h for the interpolated estimate, and the interpolated value
+#' is closer for about two thirds of cell types (a wash where sampling is dense, a large win where it is
+#' sparse). This fits a natural cubic through the marginal values and returns the location of its
+#' maximum. Only the LOCATION is taken from it: the curve may overshoot its knots, which would inflate
+#' `max_abundance` and move the presence gate, so abundances stay on the shape-preserving curve.
+#'
+#' The search is confined to one sampling interval either side of the sampled maximum. Unconstrained, a
+#' natural cubic occasionally rings and puts the maximum far from any peak in the data -- across the atlas
+#' it moved 11 cell types by more than 12 h and one by 83 h, from a 96 hpf knot to 12.8 hpf. Confining it
+#' costs almost nothing: in the hold-out test the median error is 4.5 h confined against 4.0 h free, both
+#' against 12.0 h for snapping, and the worst case drops from 83 h to 13 h.
+#'
+#' @param tp,la Sampled timepoints and their marginal log abundances (one cell group).
+#' @param by Grid step for locating the maximum.
+#' @return The interpolated peak time; the knot argmax when there are fewer than three sampled values.
+#' @export
+refine_peak_time <- function(tp, la, by = 0.25) {
+  o <- order(tp); tp <- tp[o]; la <- la[o]
+  keep <- !is.na(tp) & !is.na(la); tp <- tp[keep]; la <- la[keep]
+  n <- length(tp)
+  if (n < 3) {
+    return(if (n) tp[which.max(la)] else NA_real_)
+  }
+  i <- which.max(la)
+  lo <- tp[max(1L, i - 1L)]
+  hi <- tp[min(n, i + 1L)]
+  g <- seq(lo, hi, by = by)
+  g[which.max(stats::splinefun(tp, la, method = "natural")(g))]
+}
+
+#' The stack's single definition of "present above threshold"
+#'
+#' A cell type is present at a timepoint when it is at `pct_max_thresh` (default 10%) of its own peak
+#' abundance there. [get_extant_cell_types()] writes `present_above_thresh` with this, and readers of an
+#' abundance table written before that (McClintock, Lewis, the portal) call it on `percent_max_abund`
+#' rather than trusting the column, so one rule holds whatever table they are given.
+#' @param percent_max_abund Abundance as a fraction of the cell type's own peak (0-1).
+#' @param pct_max_thresh The fraction of the peak that counts as present.
+#' @return A logical vector; `NA` input gives `FALSE`.
+#' @export
+presence_from_percent_max <- function(percent_max_abund, pct_max_thresh = 0.1) {
+  !is.na(percent_max_abund) & percent_max_abund >= pct_max_thresh
+}
+
+#' Return a dataframe that describes which cell types are present in a time interval
+#'
+#' @param marginalize_over `"auto"` (default): marginalise over the full model's own nuisance factor
+#'   with [estimate_abundances_marginal()], falling back to a plain prediction when the model has no
+#'   such term; see [resolve_marginalize_over()]. A column name forces that factor. `NULL` restores the
+#'   pre-2026-09 behaviour, predicting at the first level of every factor not in `newdata`, which for a
+#'   factor nested in `interval_col` is an extrapolation (portal issue #53).
+#' @param weight_by,interpolation Passed to [estimate_abundances_marginal()].
+#' @param pct_max_thresh `present_above_thresh` is `percent_max_abund >= pct_max_thresh`: the cell type is at
+#'   this fraction (default 10%) of its own peak at the timepoint. This is the stack's single presence
+#'   definition. `present_in_log_abund_window` keeps the older call (the longest run of
+#'   `log_abund > log_abund_detection_thresh`), which graph assembly still uses.
+#' @export
+get_extant_cell_types <- function(ccm,
+                                  start,
+                                  stop,
+                                  interval_col = "timepoint",
+                                  interval_step = 2,
+                                  log_abund_detection_thresh = 0,
+                                  pct_dynamic_range = 0.25,
+                                  pct_range_detection_thresh = pct_dynamic_range,
+                                  min_cell_range = 2,
+                                  pct_max_thresh = 0.1,
+                                  newdata = tibble(),
+                                  marginalize_over = "auto",
+                                  weight_by = c("samples", "cells"),
+                                  interpolation = c("monotone", "linear")) {
+  timepoint_pred_df <- if (is.null(resolve_marginalize_over(ccm, interval_col, marginalize_over))) {
+    abundances_over_interval(ccm, start, stop,
+      interval_col = interval_col, interval_step = interval_step, newdata = newdata,
+      marginalize_over = marginalize_over
+    )
+  } else {
+    abundances_over_interval(ccm, start, stop,
+      interval_col = interval_col, interval_step = interval_step, newdata = newdata,
+      marginalize_over = marginalize_over, weight_by = weight_by, interpolation = interpolation
+    )
+  }
+
+  norm_mat <- normalized_counts(ccm@ccs, "size_only")
+  norm_mat[norm_mat == 0] <- NA
+  count_quantiles <- sparseMatrixStats::rowQuantiles(norm_mat, probs = seq(from = 0, to = 1, by = pct_range_detection_thresh), na.rm = T)
+  count_ranges <- sparseMatrixStats::rowRanges(norm_mat, na.rm = T)
+  row.names(count_ranges) <- row.names(count_quantiles)
+
+  cell_type_thresh_df <- tibble(
+    cell_group = timepoint_pred_df %>% pull(cell_group) %>% unique(),
+    cell_group_pct_range_detection_thresh = count_quantiles[cell_group, 2],
+    min_count = count_ranges[cell_group, 1],
+    max_count = count_ranges[cell_group, 2]
+  )
+
+  timepoint_pred_df <- timepoint_pred_df %>% left_join(cell_type_thresh_df)
+
+  if (is.null(log_abund_detection_thresh)) {
+    log_abund_detection_thresh <- abund_range[1] + pct_dynamic_range * dynamic_range
+  }
+
+  # Interpolate the peak from the marginal knots where we have them (the marginal read-out marks them with
+  # `sampled`); otherwise from the exported grid.
+  .has_sampled <- "sampled" %in% colnames(timepoint_pred_df)
+  # peak_hpf is the interpolated location of the maximum (see refine_peak_time); peak_hpf_sampled is the
+  # argmax over the exported grid, which for the marginal read-out is always a sampled timepoint. The
+  # abundances below -- and therefore percent_max_abund and every presence gate built on it -- come from
+  # the shape-preserving curve, not from the interpolant.
+  timepoint_pred_df <- timepoint_pred_df %>%
+    group_by(cell_group) %>%
+    mutate(
+      max_abundance = max(exp(log_abund)),
+      percent_max_abund = exp(log_abund) / max_abundance,
+      peak_hpf_sampled = .data[[interval_col]][which.max(log_abund)],
+      peak_hpf = if (.has_sampled) {
+        refine_peak_time(.data[[interval_col]][sampled], log_abund[sampled])
+      } else {
+        refine_peak_time(.data[[interval_col]], log_abund)
+      },
+      cell_type_prediction_range = max(log_abund) - (min(log_abund)),
+      percent_cell_type_range = (log_abund - min(log_abund)) / cell_type_prediction_range,
+      # above_log_abund_thresh = (log_abund - 2*log_abund_se > log_abund_detection_thresh & log_abund - 2*log_abund_se > log(cell_group_pct_range_detection_thresh)) | cell_type_prediction_range < min_cell_range,
+      above_log_abund_thresh = log_abund > log_abund_detection_thresh,
+      present_flag = ifelse(above_log_abund_thresh, TRUE, NA)
+    ) %>%
+    ungroup()
+
+  # Longest run of consecutive grid points with present_flag == TRUE, reported as the interval values
+  # at its ends. Same answer as the previous ts()/na.contiguous() implementation on a uniform grid
+  # (first run wins a tie), but it does not assume uniform spacing, so a grid that includes off-step
+  # sampled values (e.g. 5.5 hpf added by estimate_abundances_marginal) is handled correctly.
+  longest_present_interval <- function(tps_df) {
+    tryCatch(
+      {
+        tps_df <- tps_df[order(tps_df[[1]]), , drop = FALSE]
+        present <- !is.na(tps_df$present_flag) & tps_df$present_flag
+        if (!any(present)) {
+          return(tibble(longest_contig_start = NA, longest_contig_end = NA))
+        }
+        r <- rle(present)
+        ends <- cumsum(r$lengths)
+        starts <- ends - r$lengths + 1
+        i <- which(r$values)[which.max(r$lengths[r$values])]
+        return(tibble(
+          longest_contig_start = as.numeric(tps_df[[1]][starts[i]]),
+          longest_contig_end = as.numeric(tps_df[[1]][ends[i]])
+        ))
+      },
+      error = function(e) {
+        return(tibble(longest_contig_start = NA, longest_contig_end = NA))
+      }
+    )
+  }
+
+  # undebug(longest_present_interval)
+  nested_timepoints_df <- timepoint_pred_df %>%
+    select(cell_group, !!sym(interval_col), present_flag) %>%
+    group_by(cell_group)
+
+  nested_timepoints_df <- nested_timepoints_df %>%
+    group_modify(~ longest_present_interval(.x))
+  # mutate(cg_ts = purrr:::map2(.f=purrr::possibly(longest_present_interval, NA_real_),
+  #                            .x=!!sym(interval_col),
+  #                            .y=present_flag))
+
+  timepoint_pred_df <- left_join(timepoint_pred_df, nested_timepoints_df)
+
+  # Two presence calls. present_above_thresh is THE stack-wide definition (Sulston writes it, McClintock, Lewis and
+  # the portal read it): the cell type is at >= pct_max_thresh (10%) of its own peak at this timepoint. A relative
+  # rule describes each cell type's own lifespan whatever its absolute size; the fixed log-abundance floor below it
+  # dropped late, rare cell types (28 of 395 in v3.1.1 were never present at all) and flickered on cell types near
+  # the line (portal issue #53 follow-up). Whether a present cell type is TESTABLE is a separate question, answered by
+  # power_at_margin / AU and the DEG step's cell floor.
+  # present_in_log_abund_window keeps the older call -- the longest run of log_abund > log_abund_detection_thresh --
+  # for graph assembly, which still uses it (see the platt issue on switching it).
+  timepoint_pred_df <- timepoint_pred_df %>%
+    mutate(
+      present_in_log_abund_window = !!sym(interval_col) >= longest_contig_start & !!sym(interval_col) <= longest_contig_end,
+      present_in_log_abund_window = ifelse(is.na(present_in_log_abund_window), FALSE, present_in_log_abund_window),
+      present_above_thresh = presence_from_percent_max(percent_max_abund, pct_max_thresh)
+    )
+
+  extant_cell_type_df <- timepoint_pred_df %>%
+    select(
+      !!sym(interval_col),
+      cell_group,
+      log_abund,
+      max_abundance,
+      percent_max_abund,
+      percent_cell_type_range,
+      longest_contig_start,
+      longest_contig_end,
+      present_in_log_abund_window,
+      present_above_thresh,
+      peak_hpf,
+      peak_hpf_sampled,
+      any_of("sampled")
+    )
+  return(extant_cell_type_df)
+}
+# undebug(get_extant_cell_types)
+# get_extant_cell_types(wt_ccm_wl, 72, 96) %>% filter(cell_group == "21")
+

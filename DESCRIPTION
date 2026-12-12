@@ -1,6 +1,6 @@
 Package: platt
 Title: Lineage graph construction from time series and perturbation data
-Version: 0.0.0.9000
+Version: 0.2.0
 Authors@R: c(
     person(given = "Madeleine",
            family = "Duran",
@@ -14,7 +14,7 @@ Description: Methods for lineage graph construction from time series and perturb
 License: MIT + file LICENSE
 Encoding: UTF-8
 Roxygen: list(markdown = TRUE)
-RoxygenNote: 7.3.2
+RoxygenNote: 7.3.3
 Depends: 
     Biobase, 
     monocle3,
@@ -22,16 +22,23 @@ Depends:
     hooke
 Imports:
     ashr (>= 2.2-63),
+    data.table,
     dplyr,
     fgsea,
     magrittr,
+    Matrix,
+    mgcv,
+    scam,
     speedglm,
-    splines
+    splines,
+    utils,
+    withr
 Remotes:
     cole-trapnell-lab/speedglm,
     bioc::fgsea
 Suggests: 
-    testthat (>= 3.0.0)
+    testthat (>= 3.0.0),
+    Matrix
 Config/testthat/edition: 3
 VignetteBuilder: knitr
 Language: en-US

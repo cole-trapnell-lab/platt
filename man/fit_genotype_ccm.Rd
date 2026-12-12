@@ -9,8 +9,8 @@ fit_genotype_ccm(
   ccs,
   prior_state_transition_graph = NULL,
   interval_col = "timepoint",
-  perturbation_col = "gene_target",
-  batch_col = "expt",
+  perturbation_col = "perturbation",
+  batch_col = NULL,
   ctrl_ids = c("ctrl-uninj", "ctrl-inj", "ctrl-noto", "ctrl-mafba", "ctrl-hgfa",
     "ctrl-tbx16", "ctrl-met"),
   contrast_time_start = NULL,
@@ -26,7 +26,8 @@ fit_genotype_ccm(
   backend = "nlopt",
   sparsity_factor = 0.01,
   num_bootstraps = 10,
-  ftol_rel = 1e-06
+  ftol_rel = 1e-06,
+  stratified_bootstrap = FALSE
 )
 }
 \arguments{
@@ -41,7 +42,7 @@ to use as a constraint in the model.}
 time intervals. Default is "timepoint".}
 
 \item{perturbation_col}{Character. The column name in \code{ccs} that represents
-the perturbation (e.g., gene target). Default is "gene_target".}
+the perturbation (e.g., perturbation). Default is "perturbation".}
 
 \item{batch_col}{Character. The column name in \code{ccs} that represents the
 batch information. Default is "expt".}
@@ -90,6 +91,13 @@ computation. Default is 10.}
 
 \item{ftol_rel}{Numeric. The relative tolerance for optimization. Default is
 1e-06.}
+
+\item{stratified_bootstrap}{Logical. Draw each bootstrap resample within
+every knockout-by-stage cell (\code{bootstrap_strata = c("knockout",
+interval_col)} in \code{hooke::new_cell_count_model()}, hooke >= 0.0.8), so no
+resample lacks a stage's knockout or control embryos and the covariance
+standard errors stay defined at every stage (hooke#65). Default FALSE:
+Hooke's unstratified bootstrap, as before.}
 }
 \value{
 A fitted genotype CCM object with additional metadata and model
