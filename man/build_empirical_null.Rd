@@ -14,6 +14,9 @@ build_empirical_null(
   n_cell_types = 80L,
   min_cells_per_type = 100L,
   gene_subsample = NULL,
+  n_reps = 1L,
+  gates = .EFDR_DEFAULT_GATES,
+  min_replicate_embryos = .EFDR_MIN_REP_EMB,
   nperm = 10000L,
   cores = 1L,
   seed = 42L,
@@ -30,17 +33,32 @@ build_empirical_null(
 \item{control_ids, perturbation_col}{control values and perturbation column.}
 
 \item{n_perturb_grid}{Sizes of the pseudo-perturbation (control samples
-relabelled). If NULL, chosen from the control count to give control-heavy
-log-ratios bracketing real perturbations.}
+relabelled). If NULL, 3, 5, 8, 12, 16, 24 and 42 embryos, as many as are at most half the
+control embryos (plus 4 and 6 when half the controls is 8 embryos or fewer): the sizes
+that fill the embryo knots the tail tables are matched on (see \code{\link[=train_efdr_model]{train_efdr_model()}}).
+The three sizes used before were \code{unique(pmax(3, round(c(0.03, 0.08, 0.40) * n_ctrl)))}.}
 
-\item{n_cell_types, min_cells_per_type}{Stratified cell-type panel controls.}
+\item{n_cell_types, min_cells_per_type}{Stratified cell-type panel controls. \code{n_cell_types = NULL} (or
+0) uses every cell type with at least \code{min_cells_per_type} cells.}
 
 \item{gene_subsample}{Optional cap on genes fit per cell type (expression-spanning).}
+
+\item{n_reps}{Random control splits drawn at each split size. Split \code{r} of size \code{N} is drawn with
+seed \code{seed + N + 1000 * (r - 1)}, so \code{n_reps = 1} reproduces the single-split null exactly and
+every further split adds new draws. More splits let the tail table see many divisions of the
+control embryos rather than one.}
+
+\item{gates, min_replicate_embryos}{The uncallability gates the real contrasts will be scored
+with (see \code{\link[=annotate_empirical_fdr_model]{annotate_empirical_fdr_model()}}). They decide which null genes are tests
+(\code{tested}); only tested zero-count null genes enter the zero-count null. The legacy
+\code{flat_cell_floor} gate is not applied to the null.}
 
 \item{nperm, cores, max_simultaneous_genes, seed, write_dir, verbose}{Pass-through / control.}
 }
 \value{
-A tibble with columns cell_group, log_mean_expression, z, log_ratio.
+A tibble with one row per null gene test: cell_group, log_mean_expression, z,
+zero_count_z (the likelihood-ratio z of a gene with no counts in one group, else NA),
+tested, n_pert_pb, n_pert_cells, n_ctrl_cells, log_ratio, split_rep.
 }
 \description{
 Relabels control samples as a pseudo-perturbation at several split sizes, runs

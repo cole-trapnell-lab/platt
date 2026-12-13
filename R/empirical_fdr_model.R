@@ -120,6 +120,34 @@ NULL
 
 .EFDR_MIN_REP_EMB <- 2L
 
+# --- Tail tables matched on embryos, and the null for zero-count genes ---
+# The null |z| of a control split depends on how many embryos were relabelled, not only on how many cells
+# they hold: with 3 embryos a single odd one moves a whole cell type, with 40 it does not. A table pooled
+# over every split size is therefore too strict for a contrast with many embryos and too lenient for one
+# with few. The tail table is trained once per embryo knot, on the null genes whose relabelled group has
+# within `.EFDR_EMBRYO_BAND`-fold of that many embryos in the cell type; a contrast reads the table of the
+# nearest knot (log scale) to the embryos in its thinner group. A knot with fewer than `.EFDR_MIN_KNOT_ROWS`
+# null genes gets no table.
+.EFDR_EMBRYO_KNOTS  <- c(2, 3, 4, 6, 8, 12, 16, 24, 32, 42)
+.EFDR_EMBRYO_BAND   <- 1.5
+.EFDR_MIN_KNOT_ROWS <- 5000L
+# Control-split sizes (embryos relabelled) the null is built from when none are given: enough sizes to fill
+# the embryo knots, up to half the control embryos. A control group so small that half of it is 8 embryos
+# or fewer gets 4 and 6 as well, since so few sizes fit.
+.EFDR_SPLIT_SIZES   <- c(3L, 5L, 8L, 12L, 16L, 24L, 42L)
+.efdr_default_split_sizes <- function(n_ctrl) {
+  half <- floor(n_ctrl / 2)
+  sizes <- if (half <= 8L) sort(c(.EFDR_SPLIT_SIZES, 4L, 6L)) else .EFDR_SPLIT_SIZES
+  sizes <- sizes[sizes <= half]
+  if (!length(sizes)) sizes <- max(1L, as.integer(half))
+  sizes
+}
+# A gene with no counts in exactly one group is scored from the count likelihood (zero_count_scores in
+# deg.R), and its null is the control splits' own zero-count genes: the share of them, with the same group
+# empty (the thinner or the thicker one) and a like number of embryos, whose likelihood-ratio z is at least
+# as large. A direction needs `.EFDR_MIN_ZERO_COUNT_NULL` such null genes at a knot for the knot to be used.
+.EFDR_MIN_ZERO_COUNT_NULL <- 200L
+
 #' Build a control-split empirical null for the DEG artifact.
 #'
 #' Relabels control samples as a pseudo-perturbation at several split sizes, runs
@@ -131,12 +159,25 @@ NULL
 #' @param sample_group,cell_group colData columns for replicate and cell type.
 #' @param control_ids,perturbation_col control values and perturbation column.
 #' @param n_perturb_grid Sizes of the pseudo-perturbation (control samples
-#'   relabelled). If NULL, chosen from the control count to give control-heavy
-#'   log-ratios bracketing real perturbations.
-#' @param n_cell_types,min_cells_per_type Stratified cell-type panel controls.
+#'   relabelled). If NULL, 3, 5, 8, 12, 16, 24 and 42 embryos, as many as are at most half the
+#'   control embryos (plus 4 and 6 when half the controls is 8 embryos or fewer): the sizes
+#'   that fill the embryo knots the tail tables are matched on (see [train_efdr_model()]).
+#'   The three sizes used before were `unique(pmax(3, round(c(0.03, 0.08, 0.40) * n_ctrl)))`.
+#' @param gates,min_replicate_embryos The uncallability gates the real contrasts will be scored
+#'   with (see [annotate_empirical_fdr_model()]). They decide which null genes are tests
+#'   (`tested`); only tested zero-count null genes enter the zero-count null. The legacy
+#'   `flat_cell_floor` gate is not applied to the null.
+#' @param n_cell_types,min_cells_per_type Stratified cell-type panel controls. `n_cell_types = NULL` (or
+#'   0) uses every cell type with at least `min_cells_per_type` cells.
 #' @param gene_subsample Optional cap on genes fit per cell type (expression-spanning).
+#' @param n_reps Random control splits drawn at each split size. Split `r` of size `N` is drawn with
+#'   seed `seed + N + 1000 * (r - 1)`, so `n_reps = 1` reproduces the single-split null exactly and
+#'   every further split adds new draws. More splits let the tail table see many divisions of the
+#'   control embryos rather than one.
 #' @param nperm,cores,max_simultaneous_genes,seed,write_dir,verbose Pass-through / control.
-#' @return A tibble with columns cell_group, log_mean_expression, z, log_ratio.
+#' @return A tibble with one row per null gene test: cell_group, log_mean_expression, z,
+#'   zero_count_z (the likelihood-ratio z of a gene with no counts in one group, else NA),
+#'   tested, n_pert_pb, n_pert_cells, n_ctrl_cells, log_ratio, split_rep.
 #' @export
 build_empirical_null <- function(cds,
                                  sample_group = "embryo_ID",
@@ -147,6 +188,9 @@ build_empirical_null <- function(cds,
                                  n_cell_types = 80L,
                                  min_cells_per_type = 100L,
                                  gene_subsample = NULL,
+                                 n_reps = 1L,
+                                 gates = .EFDR_DEFAULT_GATES,
+                                 min_replicate_embryos = .EFDR_MIN_REP_EMB,
                                  nperm = 10000L,
                                  cores = 1L,
                                  seed = 42L,
@@ -160,18 +204,7 @@ build_empirical_null <- function(cds,
   embs <- unique(as.character(cd[[sample_group]]))
   n_ctrl <- length(embs)
 
-  if (is.null(n_perturb_grid)) {
-    # Thin-extended SPARSE grid. The arm-matched null must SPAN arm thinness -- from as thin
-    # as a valid two-embryo pseudobulk contrast allows (~3% of control embryos) up to a thick
-    # anchor -- not sample densely in the narrow high band the old grid used. Cell-type rarity
-    # turns the 3% embryo split into single-digit-cell arms (the artifact regime); the thick
-    # point anchors the well-sampled / real-call region. Three points {thin, mid, thick}
-    # reconstruct the tail surface as well as the old five (validated on GENE6) while dropping
-    # the most expensive (thickest) splits. Going below ~3% embryos buys nothing: we condition
-    # on per-cell-type arm CELL count, which already reaches 1-3 cells for rare cell types at
-    # the 3% point, and <2 embryos cannot form a contrast (the >=2-pseudobulk gate).
-    n_perturb_grid <- unique(pmax(3L, round(c(0.03, 0.08, 0.40) * n_ctrl)))
-  }
+  if (is.null(n_perturb_grid)) n_perturb_grid <- .efdr_default_split_sizes(n_ctrl)
   n_perturb_grid <- n_perturb_grid[n_perturb_grid > 0 & n_perturb_grid < n_ctrl]
 
   # abundance-stratified cell-type panel
@@ -180,7 +213,8 @@ build_empirical_null <- function(cds,
     dplyr::filter(.data$n >= min_cells_per_type) %>%
     dplyr::arrange(.data$n) %>%
     dplyr::pull(.data$cell_group)
-  if (length(ok) > n_cell_types) ok <- ok[unique(round(seq(1, length(ok), length.out = n_cell_types)))]
+  if (!is.null(n_cell_types) && n_cell_types > 0 && length(ok) > n_cell_types)
+    ok <- ok[unique(round(seq(1, length(ok), length.out = n_cell_types)))]
 
   keep_genes <- rownames(cds)
   if (!is.null(gene_subsample) && gene_subsample < nrow(cds)) {
@@ -190,8 +224,10 @@ build_empirical_null <- function(cds,
   }
 
   dir.create(write_dir, recursive = TRUE, showWarnings = FALSE)
-  purrr::map_dfr(n_perturb_grid, function(N) {
-    set.seed(seed + N)
+  splits <- expand.grid(N = n_perturb_grid, rep = seq_len(max(1L, as.integer(n_reps))))
+  purrr::map_dfr(seq_len(nrow(splits)), function(si) {
+    N <- splits$N[si]; r <- splits$rep[si]
+    set.seed(seed + N + 1000L * (r - 1L))
     null_pert <- sample(embs, N)
     sub <- cds[keep_genes, ]
     SummarizedExperiment::colData(sub)[[perturbation_col]] <-
@@ -199,9 +235,9 @@ build_empirical_null <- function(cds,
                      "NULLPERT", "ctrl-inj")
     sub <- sub[, as.character(SummarizedExperiment::colData(sub)[[cell_group]]) %in% ok]
     ccs <- hooke::new_cell_count_set(sub, sample_group = sample_group, cell_group = cell_group)
-    wd <- file.path(write_dir, paste0("N", N)); dir.create(wd, showWarnings = FALSE)
-    if (verbose) message(sprintf("[efdr null] N=%d  log2ratio=%.2f  cts=%d genes=%d",
-                                 N, log2(N / (n_ctrl - N)), length(ok), length(keep_genes)))
+    wd <- file.path(write_dir, sprintf("N%d_r%d", N, r)); dir.create(wd, showWarnings = FALSE)
+    if (verbose) message(sprintf("[efdr null] N=%d split %d  log2ratio=%.2f  cts=%d genes=%d",
+                                 N, r, log2(N / (n_ctrl - N)), length(ok), length(keep_genes)))
     compare_genes_within_state_graph(ccs, perturbation_col = perturbation_col,
       control_ids = "ctrl-inj", perturbations = "NULLPERT",
       nuisance_model_formula_str = "0", cell_groups = ok, cores = cores,
@@ -231,11 +267,18 @@ build_empirical_null <- function(cds,
       n_pert_cells = as.integer(tapply(.pc == "NULLPERT", .cg, sum)),
       n_ctrl_cells = as.integer(tapply(.pc == "ctrl-inj", .cg, sum)),
       stringsAsFactors = FALSE, row.names = NULL)
-    .read_null_dir(wd, counts = null_counts) %>%
+    nd <- .read_null_dir(wd, counts = null_counts) %>%
       dplyr::left_join(det, by = c("gene_short_name", "cell_group")) %>%
       dplyr::left_join(supp[, c("cell_group", "n_pert_pb")], by = "cell_group") %>%
       dplyr::left_join(arm_cells, by = "cell_group") %>%
-      dplyr::mutate(log_ratio = log2(N / (n_ctrl - N)))
+      dplyr::mutate(log_ratio = log2(N / (n_ctrl - N)), split_rep = r)
+    # Which null genes are tests: the gates a real contrast is scored with, on this split's own counts.
+    # A gated gene can never be called, so it must not stand in the zero-count null either.
+    hit <- .efdr_gate_hits(nd, min_replicate_embryos = min_replicate_embryos)$hits
+    hit <- hit[intersect(as.character(gates), names(hit))]
+    nd$tested <- !Reduce(`|`, lapply(hit, function(h) h %in% TRUE), rep(FALSE, nrow(nd)))
+    nd[, setdiff(names(nd), c("K_ctrl", "K_pert", "n_expr_ctrl", "n_expr_pert", "n_emb_ctrl", "n_emb_pert")),
+       drop = FALSE]
   })
 }
 
@@ -352,11 +395,17 @@ build_empirical_null <- function(cds,
 .read_null_dir <- function(wd, counts = NULL) {
   files <- list.files(wd, "_within_node_degs.csv$", full.names = TRUE)
   if (!length(files)) return(tibble::tibble())
-  d <- purrr::map_dfr(files, ~ suppressMessages(readr::read_csv(.x, show_col_types = FALSE))) %>%
-    dplyr::filter(is.finite(.data$perturb_to_ctrl_shrunken_lfc),
-                  .data$perturb_to_ctrl_shrunken_lfc_se > 0,
-                  is.finite(.data$log_mean_expression))
-  d$z <- d$perturb_to_ctrl_shrunken_lfc / d$perturb_to_ctrl_shrunken_lfc_se   # raw magnitude z
+  d <- purrr::map_dfr(files, ~ suppressMessages(readr::read_csv(.x, show_col_types = FALSE)))
+  # A gene enters the tail tables with a finite z. A gene with no counts in one group (finite zero_count_z)
+  # is kept for the zero-count null even when ashr shrank it to exactly zero (no z): that null is about
+  # its likelihood-ratio z, which it still has.
+  zc <- if ("zero_count_z" %in% names(d)) suppressWarnings(as.numeric(d$zero_count_z)) else rep(NA_real_, nrow(d))
+  ok_z <- is.finite(d$perturb_to_ctrl_shrunken_lfc) & d$perturb_to_ctrl_shrunken_lfc_se > 0 &
+    is.finite(d$log_mean_expression)
+  ok_z[is.na(ok_z)] <- FALSE
+  keep <- ok_z | is.finite(zc)
+  d <- d[keep, , drop = FALSE]; ok_z <- ok_z[keep]; d$zero_count_z <- zc[keep]
+  d$z <- ifelse(ok_z, d$perturb_to_ctrl_shrunken_lfc / d$perturb_to_ctrl_shrunken_lfc_se, NA_real_)   # raw magnitude z
   # Per-(gene, cell_type) effective count, so the count-calibrated t is calibrated against the
   # same quantity the real DEG is scored on.
   if (!is.null(counts)) {
@@ -365,9 +414,40 @@ build_empirical_null <- function(cds,
   } else {
     d$K_eff <- NA_real_
   }
-  tibble::tibble(gene_short_name = d$gene_short_name, cell_group = d$cell_group,
-                 log_mean_expression = d$log_mean_expression, z = d$z, K_eff = d$K_eff) %>%
-    dplyr::filter(is.finite(.data$z))
+  out <- tibble::tibble(gene_short_name = d$gene_short_name, cell_group = d$cell_group,
+                        log_mean_expression = d$log_mean_expression, z = d$z, K_eff = d$K_eff,
+                        # likelihood-ratio z of a gene with no counts in one group (contrast_helper); NA otherwise
+                        zero_count_z = d$zero_count_z)
+  # the per-arm counts the gates read (dropped again once build_empirical_null has applied them)
+  for (col in c("K_ctrl", "K_pert", "n_expr_ctrl", "n_expr_pert", "n_emb_ctrl", "n_emb_pert"))
+    out[[col]] <- if (col %in% names(d)) d[[col]] else NA_real_
+  dplyr::filter(out, is.finite(.data$z) | is.finite(.data$zero_count_z))
+}
+
+# Which rows each uncallability gate stops, and the quantities the gates are computed from. One definition
+# for the real contrasts (annotate_empirical_fdr_model) and for the null (build_empirical_null). `d` needs
+# z, K_ctrl, K_pert, n_expr_ctrl, n_expr_pert, n_emb_ctrl, n_emb_pert, n_ctrl_cells, n_pert_cells and
+# n_pert_pb; a missing (NA) input leaves its gate open. The legacy flat_cell_floor gate is not here: it
+# needs a constant located from the whole table.
+.efdr_gate_hits <- function(d, min_pseudobulks = .EFDR_MIN_PB, min_replicate_embryos = .EFDR_MIN_REP_EMB) {
+  thin_arm_cells <- pmin(d$n_ctrl_cells, d$n_pert_cells)
+  max_emb_det <- pmax(d$n_emb_ctrl, d$n_emb_pert, na.rm = TRUE)
+  det_ctrl <- d$n_expr_ctrl / d$n_ctrl_cells
+  det_pert <- d$n_expr_pert / d$n_pert_cells
+  max_det <- pmax(det_ctrl, det_pert, na.rm = TRUE)
+  expected_detections <- thin_arm_cells * max_det
+  list(
+    values = list(max_emb_det = max_emb_det, det_ctrl = det_ctrl, det_pert = det_pert, max_det = max_det,
+                  expected_detections = expected_detections),
+    hits = list(
+      not_replicated        = is.finite(max_emb_det) & max_emb_det < min_replicate_embryos,
+      too_few_embryos       = is.finite(d$n_pert_pb) & d$n_pert_pb < min_pseudobulks,
+      not_detected_anywhere = is.finite(d$K_ctrl) & is.finite(d$K_pert) &
+                              pmax(d$K_ctrl, d$K_pert) < .EFDR_MIN_ARM_UMI,
+      gain_from_zero        = (d$z > 0) & is.finite(d$K_ctrl) & (d$K_ctrl < .EFDR_MIN_ARM_UMI),
+      gain_no_counts        = (d$z > 0) & is.finite(d$K_pert) & (d$K_pert < .EFDR_MIN_ARM_UMI),
+      loss_from_trace       = (d$z < 0) & is.finite(det_ctrl) & (det_ctrl < .EFDR_MIN_SRC_DET),
+      too_few_cells         = is.finite(expected_detections) & expected_detections < .EFDR_MIN_EXPECTED))
 }
 
 #' Per-(gene, cell-type) control detection rate (%embryos with detectable expression).
@@ -532,11 +612,54 @@ efdr_support_from_coldata <- function(coldata,
 #' @param we,wc Half-widths of the local window (expression, log10-cells) the tail
 #'   quantiles are estimated over; widened adaptively until `min_n` draws are in.
 #' @param min_n Minimum null draws required in a window before its quantiles are used.
-#' @return An `efdr_model`: per-direction 2-D tail surfaces on (egrid x lcgrid).
+#' @param by_embryos Also train one table per embryo knot (`.EFDR_EMBRYO_KNOTS`), each on the null
+#'   genes whose relabelled group has within `.EFDR_EMBRYO_BAND`-fold of that many embryos in the
+#'   cell type (`n_pert_pb`); a knot with fewer than `.EFDR_MIN_KNOT_ROWS` such genes, or without both
+#'   directions, gets none. A contrast reads the table of the nearest knot to the embryos in its
+#'   thinner group (see [annotate_empirical_fdr_model()]). Needs `n_pert_pb` in `null`.
+#' @return An `efdr_model`: per-direction 2-D tail surfaces on (egrid x lcgrid) pooled over every
+#'   split (`surf`), plus, when the null carries what they need, `by_embryos` (`knots` and one
+#'   model per knot) and `zero_count_null` (the tested null genes with no counts in one group:
+#'   `z` = their likelihood-ratio z, `thin_empty` = whether the empty group is the thinner one by
+#'   cells, `n_pert_pb`).
 #' @export
 train_efdr_model <- function(null, detection = NULL, taus = .EFDR_TAUS,
                              egrid = .EFDR_EGRID, lcgrid = .EFDR_LCGRID,
-                             we = 0.75, wc = 0.4, min_n = 40L, max_we = 2.5) {
+                             we = 0.75, wc = 0.4, min_n = 40L, max_we = 2.5,
+                             by_embryos = TRUE) {
+  model <- .efdr_train_surface(null, taus = taus, egrid = egrid, lcgrid = lcgrid,
+                               we = we, wc = wc, min_n = min_n, max_we = max_we)
+  if (by_embryos && "n_pert_pb" %in% names(null)) {
+    zt <- null[is.finite(null$z), , drop = FALSE]          # the rows the tail tables are trained on
+    np <- zt$n_pert_pb
+    knots <- list()
+    for (k in .EFDR_EMBRYO_KNOTS) {
+      sub <- zt[!is.na(np) & np >= k / .EFDR_EMBRYO_BAND & np <= k * .EFDR_EMBRYO_BAND, , drop = FALSE]
+      if (nrow(sub) < .EFDR_MIN_KNOT_ROWS) next
+      m <- .efdr_train_surface(sub, taus = taus, egrid = egrid, lcgrid = lcgrid,
+                               we = we, wc = wc, min_n = min_n, max_we = max_we)
+      if (is.null(m$surf$dn) || is.null(m$surf$up)) next
+      knots[[as.character(k)]] <- m
+    }
+    if (length(knots)) model$by_embryos <- list(knots = as.numeric(names(knots)), models = unname(knots))
+  }
+  if (all(c("zero_count_z", "n_pert_pb", "n_ctrl_cells", "n_pert_cells") %in% names(null))) {
+    tested <- if ("tested" %in% names(null)) null$tested %in% TRUE else rep(TRUE, nrow(null))
+    keep <- tested & is.finite(null$zero_count_z)
+    if (any(keep)) {
+      thin_is_ko <- null$n_pert_cells[keep] <= null$n_ctrl_cells[keep]
+      zz <- null$zero_count_z[keep]
+      model$zero_count_null <- data.frame(z = abs(zz),
+                                          thin_empty = (zz < 0 & thin_is_ko) | (zz > 0 & !thin_is_ko),
+                                          n_pert_pb = null$n_pert_pb[keep])
+    }
+  }
+  model
+}
+
+# The pooled tail surface train_efdr_model has always fitted (one per direction).
+.efdr_train_surface <- function(null, taus = .EFDR_TAUS, egrid = .EFDR_EGRID, lcgrid = .EFDR_LCGRID,
+                                we = 0.75, wc = 0.4, min_n = 40L, max_we = 2.5) {
   if (!"n_pert_cells" %in% names(null))
     stop("efdr: null lacks `n_pert_cells` (arm cell count). Rebuild with the current ",
          "build_empirical_null(), which records per-cell-type pseudo-arm cell counts.",
@@ -602,7 +725,89 @@ train_efdr_model <- function(null, detection = NULL, taus = .EFDR_TAUS,
   }, numeric(1))
 }
 
-#' Annotate a DEG table with per-gene empirical p and BH FDR.
+# Nearest knot (log scale) to each contrast's embryo count, among the knots that have a table. NA stays NA.
+.efdr_nearest_knot <- function(knots, emb) {
+  out <- rep(NA_real_, length(emb))
+  ok <- which(!is.na(emb))
+  if (length(ok) && length(knots))
+    out[ok] <- knots[vapply(emb[ok], function(x) which.min(abs(log(knots) - log(max(x, 1)))), 1L)]
+  out
+}
+
+# Tail p from the embryo-matched tables: each row reads the table of the nearest knot to `emb`, the
+# embryos in its thinner group. `dir` is "dn"/"up" relative to the thinner group, `lc` log10(thin cells + 1).
+.efdr_tail_by_embryos <- function(by_embryos, emb, e, lc, a, dir) {
+  p <- rep(NA_real_, length(a))
+  kn <- .efdr_nearest_knot(by_embryos$knots, emb)
+  for (k in unique(stats::na.omit(kn))) {
+    m <- by_embryos$models[[match(k, by_embryos$knots)]]
+    for (d in c("dn", "up")) {
+      ix <- which(kn == k & dir == d)
+      if (length(ix)) p[ix] <- .efdr_tail_2d(m$surf[[d]], m$taus, m$egrid, m$pegrid, e[ix], lc[ix], a[ix])
+    }
+  }
+  p
+}
+
+# Tail p for genes with no counts in one group: among the tested null genes with no counts in one group,
+# the same group empty (the thinner one by cells, or not) and a like number of embryos (the nearest knot
+# with at least .EFDR_MIN_ZERO_COUNT_NULL of them), the share whose likelihood-ratio z is at least as
+# large, counted as (1 + exceedances) / (1 + null genes). NA where no knot has enough.
+.efdr_zero_count_tail <- function(zero_count_null, z, thin_empty, emb, min_n = .EFDR_MIN_ZERO_COUNT_NULL) {
+  p <- rep(NA_real_, length(z))
+  O <- zero_count_null
+  for (d in c(TRUE, FALSE)) {
+    Od <- O[O$thin_empty == d & is.finite(O$z) & !is.na(O$n_pert_pb), , drop = FALSE]
+    in_band <- function(k) Od$n_pert_pb >= k / .EFDR_EMBRYO_BAND & Od$n_pert_pb <= k * .EFDR_EMBRYO_BAND
+    kn <- .EFDR_EMBRYO_KNOTS[vapply(.EFDR_EMBRYO_KNOTS, function(k) sum(in_band(k)) >= min_n, TRUE)]
+    ix <- which(thin_empty == d & is.finite(z) & !is.na(emb))
+    if (!length(kn) || !length(ix)) next
+    kk <- .efdr_nearest_knot(kn, emb[ix])
+    for (k in unique(kk)) {
+      zz <- sort(Od$z[in_band(k)])
+      j <- ix[kk == k]
+      p[j] <- (1 + length(zz) - findInterval(z[j] - 1e-9, zz)) / (1 + length(zz))
+    }
+  }
+  p
+}
+
+#' ashr's s-value from local false sign rates
+#'
+#' For each gene, the mean lfsr of all genes with an lfsr no larger than its own: the estimated false sign
+#' rate among the genes called at that lfsr (Stephens 2017, Biostatistics; ashr's `qval.from.lfdr`). It is
+#' the ashr side of `empirical_fdr`. Benjamini-Hochberg on lfsr, which it replaces, treated each gene's
+#' local rate as a p-value and adjusted it again for the number of genes, which passed almost nothing.
+#' `NA` stays `NA`.
+#'
+#' @param lfsr Numeric vector of local false sign rates.
+#' @return Numeric vector of s-values, same length and order.
+#' @keywords internal
+.efdr_svalue <- function(lfsr) {
+  out <- rep(NA_real_, length(lfsr))
+  ok <- which(!is.na(lfsr))
+  o <- ok[order(lfsr[ok])]
+  out[o] <- cumsum(lfsr[o]) / seq_along(o)
+  out
+}
+
+#' Apply a multiple-testing adjustment to the tested genes only.
+#'
+#' Gated genes are not tests: they can never be called, so they must not enter BH's count or the s-value.
+#' `adjust` is applied to `x[tested]`; untested entries get 1.
+#'
+#' @param x Numeric vector (lfsr or p-values) for one cell type.
+#' @param tested Logical vector, same length: TRUE for genes no applied gate stopped.
+#' @param adjust Function mapping a numeric vector to adjusted values of the same length.
+#' @return Numeric vector, same length and order as `x`.
+#' @keywords internal
+.efdr_over_tested <- function(x, tested, adjust) {
+  out <- rep(1, length(x))
+  if (any(tested)) out[tested] <- adjust(x[tested])
+  out
+}
+
+#' Annotate a DEG table with per-gene empirical p and FDR.
 #'
 #' @param model An `efdr_model` from [train_efdr_model()].
 #' @param deg_tbl DEG table with `gene_short_name`, `cell_group`,
@@ -632,8 +837,15 @@ train_efdr_model <- function(null, detection = NULL, taus = .EFDR_TAUS,
 #'   least one arm for the `not_replicated` gate to pass it (default
 #'   `.EFDR_MIN_REP_EMB` = 2). Needs `counts` to carry `n_emb_ctrl` / `n_emb_pert`
 #'   (produced by `.efdr_arm_counts`); without them nothing is gated on this axis.
-#' @param group_col Column to BH-adjust within (default `cell_group`).
+#' @param group_col Column the FDR is computed within (default `cell_group`).
 #' @return `deg_tbl` with added `empirical_p` and `empirical_fdr`.
+#' @section Tail p, by embryos and for zero-count genes: When the model has embryo-matched tables
+#'   (`by_embryos`, see [train_efdr_model()]), a gene's tail p is read from the table of the nearest
+#'   embryo knot to the embryos in its contrast's thinner group (`n_pert_pb` or `n_ctrl_pb` from
+#'   `support`; without them, the most embryos detecting any gene of the cell type in that group); the
+#'   pooled table is used where that count is missing. A gene the DEG test scored from the count
+#'   likelihood (a finite `zero_count_z`: no counts in exactly one group) takes its tail p from the
+#'   model's `zero_count_null` instead, where one is available for its knot and direction.
 #' @details The tail null is conditioned on **expression x thin-arm cell count**
 #'   (not %embryos / global ratio), so a real depletion (huge |z|, deep arm) is
 #'   kept while a thin-arm sampling artifact of the same |z| is demoted. Each call
@@ -641,6 +853,11 @@ train_efdr_model <- function(null, detection = NULL, taus = .EFDR_TAUS,
 #'   of the effect **in that thin arm**, which generalizes to perturbation-heavy
 #'   designs (where the control arm is the thin one). `empirical_p = max(p_ashr,
 #'   p_tail)`: the empirical step may only *demote* a call ashr made.
+#'   `empirical_fdr = max(s-value(p_ashr), BH(p_tail))` within `group_col`: ashr's s-value (the mean lfsr of
+#'   every gene with an lfsr no larger, the estimated false sign rate among the genes called at that lfsr;
+#'   see `.efdr_svalue()`) on the ashr side, Benjamini-Hochberg on the tail side. Both are taken over the
+#'   tested genes only: a gene stopped by an applied gate is not a test, so it does not enter the s-value or
+#'   BH's count, and gets 1.
 #' @export
 annotate_empirical_fdr_model <- function(model, deg_tbl, log_ratio = NULL, detection = NULL,
                                          support = NULL, counts = NULL, arm_cells = NULL,
@@ -659,9 +876,10 @@ annotate_empirical_fdr_model <- function(model, deg_tbl, log_ratio = NULL, detec
                   paste(gates, collapse = ", "), as.integer(min_replicate_embryos)))
   # (Re)join the per-cell-type inputs, dropping any stale copies first so re-decoration
   # of an already-decorated table doesn't collide into `.x`/`.y` and silently NA a covariate.
-  if (!is.null(support)) {                                # n_pert_pb -> <2-embryo gate
-    deg_tbl <- deg_tbl[, setdiff(names(deg_tbl), "n_pert_pb"), drop = FALSE]
-    deg_tbl <- dplyr::left_join(deg_tbl, support[, c("cell_group", "n_pert_pb")], by = "cell_group")
+  if (!is.null(support)) {                                # n_pert_pb -> <2-embryo gate; both -> embryo knot
+    sc <- intersect(c("n_pert_pb", "n_ctrl_pb"), names(support))
+    deg_tbl <- deg_tbl[, setdiff(names(deg_tbl), sc), drop = FALSE]
+    deg_tbl <- dplyr::left_join(deg_tbl, support[, c("cell_group", sc)], by = "cell_group")
   }
   if (!is.null(counts)) {                                 # per-(gene, cell_type) UMI totals -> gates
     # Also drop n_expr_ctrl/n_expr_pert (the per-arm detection counts .efdr_join_counts adds
@@ -677,8 +895,8 @@ annotate_empirical_fdr_model <- function(model, deg_tbl, log_ratio = NULL, detec
     deg_tbl <- dplyr::left_join(deg_tbl, arm_cells[, c("cell_group", "n_ctrl_cells", "n_pert_cells")],
                                 by = "cell_group")
   }
-  for (col in c("n_pert_pb", "K_ctrl", "K_pert", "n_ctrl_cells", "n_pert_cells",
-                "n_expr_ctrl", "n_expr_pert", "n_emb_ctrl", "n_emb_pert"))
+  for (col in c("n_pert_pb", "n_ctrl_pb", "K_ctrl", "K_pert", "n_ctrl_cells", "n_pert_cells",
+                "n_expr_ctrl", "n_expr_pert", "n_emb_ctrl", "n_emb_pert", "zero_count_z"))
     if (!col %in% names(deg_tbl)) deg_tbl[[col]] <- NA_real_
 
   out <- deg_tbl %>%
@@ -709,6 +927,37 @@ annotate_empirical_fdr_model <- function(model, deg_tbl, log_ratio = NULL, detec
     lc <- log10(out$thin_arm_cells[idx] + 1)             # arm-size axis (matches training)
     emp_tail[idx] <- .efdr_tail_2d(model$surf[[d]], model$taus, model$egrid, model$pegrid, e, lc, out$.a[idx])
   }
+  # Embryos in the thinner group: which embryo-matched table, and which part of the zero-count null,
+  # prices the gene. From the support table; without it, the most embryos detecting any gene of the cell
+  # type in that group.
+  grp_max <- function(x) { x[!is.finite(x)] <- NA; m <- stats::ave(x, out[[group_col]], FUN = function(v) if (all(is.na(v))) NA_real_ else max(v, na.rm = TRUE)); m }
+  emb_pert <- dplyr::coalesce(as.numeric(out$n_pert_pb), grp_max(as.numeric(out$n_emb_pert)))
+  emb_ctrl <- dplyr::coalesce(as.numeric(out$n_ctrl_pb), grp_max(as.numeric(out$n_emb_ctrl)))
+  emb_thin <- ifelse(out$.thin_is_ko, emb_pert, emb_ctrl)
+  n_by_embryos <- 0L; n_zero_count_tail <- 0L
+  if (!is.null(model$by_embryos)) {
+    idx <- which(is.finite(out$thin_arm_cells) & out$thin_arm_cells > 0 & !is.na(emb_thin))
+    if (length(idx)) {
+      pe <- .efdr_tail_by_embryos(model$by_embryos, emb_thin[idx], out$log_mean_expression[idx],
+                                  log10(out$thin_arm_cells[idx] + 1), out$.a[idx], out$.dir[idx])
+      use <- !is.na(pe)
+      emp_tail[idx[use]] <- pe[use]
+      n_by_embryos <- sum(use)
+    }
+  }
+  # A gene with no counts in one group was scored from the count likelihood; its tail p comes from the
+  # control splits' own zero-count genes, on the same likelihood-ratio z.
+  if (!is.null(model$zero_count_null)) {
+    zc <- as.numeric(out$zero_count_z)
+    idx <- which(is.finite(zc))
+    if (length(idx)) {
+      thin_empty <- (zc[idx] < 0 & out$.thin_is_ko[idx]) | (zc[idx] > 0 & !out$.thin_is_ko[idx])
+      p0 <- .efdr_zero_count_tail(model$zero_count_null, abs(zc[idx]), thin_empty, emb_thin[idx])
+      use <- !is.na(p0)
+      emp_tail[idx[use]] <- p0[use]
+      n_zero_count_tail <- sum(use)
+    }
+  }
   out$p_tail <- pmin(pmax(emp_tail, 0), 1)               # thin-arm sampling-artifact floor
   # empirical_p = max of the two demote-only floors: ashr (ordinary significance) and tail
   # (thin-arm artifact). A missing tail drops out of the max (no fallback hole).
@@ -722,7 +971,8 @@ annotate_empirical_fdr_model <- function(model, deg_tbl, log_ratio = NULL, detec
   # absolute zero-UMI rules it replaces. Direction-agnostic and arm-agnostic on purpose: it
   # asks "is this gene really measured in this cell type at all", not "which way did it move".
   # NA counts (no `counts` input) -> not gated, matching every other count-driven gate.
-  out$max_emb_det <- pmax(out$n_emb_ctrl, out$n_emb_pert, na.rm = TRUE)
+  gh <- .efdr_gate_hits(out, min_pseudobulks = min_pseudobulks, min_replicate_embryos = min_replicate_embryos)
+  out$max_emb_det <- gh$values$max_emb_det
   # WHY a call was pinned, recorded alongside WHETHER it was. Until now a gated
   # call and a tested-and-clearly-null call were both empirical_p == 1 in the
   # published table, so "we could not call this gene here" and "we tested this
@@ -744,19 +994,18 @@ annotate_empirical_fdr_model <- function(model, deg_tbl, log_ratio = NULL, detec
     ifelse(hit, ifelse(is.na(reason), label, paste(reason, label, sep = ";")), reason)
   }
 
-  not_replicated_gate <- is.finite(out$max_emb_det) & out$max_emb_det < min_replicate_embryos
+  not_replicated_gate <- gh$hits$not_replicated
   if (on("not_replicated")) out$empirical_p[not_replicated_gate] <- 1
   if (on("not_replicated")) out$gate_reason <- note_gate(out$gate_reason, not_replicated_gate, "not_replicated")
   # Gate 1 (<2 perturbation embryos): no valid two-group contrast; calls uncallable.
-  gate <- is.finite(out$n_pert_pb) & out$n_pert_pb < min_pseudobulks
+  gate <- gh$hits$too_few_embryos
   if (on("too_few_embryos")) out$empirical_p[gate] <- 1
   if (on("too_few_embryos")) out$gate_reason <- note_gate(out$gate_reason, gate, "too_few_embryos")
   # Gate 2 (gene absent from the cell type): ~zero UMIs in BOTH arms -> not expressed here at all;
   # any |z| is pure shrinkage noise no floor can price. Gate only when the LARGER arm is empty
   # (max(K)), so a deep control arm with an empty perturbation arm = genuine COMPLETE DEPLETION is
   # KEPT. Not an expression floor: "the gene has no counts in either arm of this cell type".
-  absent_gate <- is.finite(out$K_ctrl) & is.finite(out$K_pert) &
-    pmax(out$K_ctrl, out$K_pert) < .EFDR_MIN_ARM_UMI
+  absent_gate <- gh$hits$not_detected_anywhere
   if (on("not_detected_anywhere")) out$empirical_p[absent_gate] <- 1
   if (on("not_detected_anywhere")) out$gate_reason <- note_gate(out$gate_reason, absent_gate, "not_detected_anywhere")
   # Gate 3 (control-absent UP-call): the mirror of the gene-absent gate for gains. An UP call
@@ -764,7 +1013,7 @@ annotate_empirical_fdr_model <- function(model, deg_tbl, log_ratio = NULL, detec
   # we never detected -- uncallable, and the control-split null cannot price it (control-vs-control
   # is 0 in both arms). A DOWN call with an empty perturbation arm is the opposite case (a real
   # depletion) and is NOT gated. Directional on the control (reference) arm.
-  up_absent_gate <- (out$z > 0) & is.finite(out$K_ctrl) & (out$K_ctrl < .EFDR_MIN_ARM_UMI)
+  up_absent_gate <- gh$hits$gain_from_zero
   if (on("gain_from_zero")) out$empirical_p[up_absent_gate] <- 1
   if (on("gain_from_zero")) out$gate_reason <- note_gate(out$gate_reason, up_absent_gate, "gain_from_zero")
   # Gate 3c (empty-gaining-arm UP-call): an UP call (higher in perturbation) whose PERTURBATION
@@ -776,7 +1025,7 @@ annotate_empirical_fdr_model <- function(model, deg_tbl, log_ratio = NULL, detec
   # this gate closes that hole on the up side. Deliberately a ZERO-count floor, not the 2% detection
   # floor used for losses: real GAINS can be sparse (phox2a is real at 0.7% perturbation detection,
   # K_pert>0), so only a truly empty gaining arm is gated. Directional on the perturbation arm.
-  up_empty_gain_gate <- (out$z > 0) & is.finite(out$K_pert) & (out$K_pert < .EFDR_MIN_ARM_UMI)
+  up_empty_gain_gate <- gh$hits$gain_no_counts
   if (on("gain_no_counts")) out$empirical_p[up_empty_gain_gate] <- 1
   if (on("gain_no_counts")) out$gate_reason <- note_gate(out$gate_reason, up_empty_gain_gate, "gain_no_counts")
   # Gate 3b (low source-detection LOSS): a DOWN call whose CONTROL (source) arm detects the gene in
@@ -786,8 +1035,8 @@ annotate_empirical_fdr_model <- function(model, deg_tbl, log_ratio = NULL, detec
   # (a real up-call can sit below this in the perturbation arm), so no symmetric up gate. Data-derived
   # floor sitting in the ~10x gap between real depletions (>=12% control detection) and the confirmed
   # low-expression artifacts (<=1.1%). NA detection -> not gated (no data to judge).
-  out$det_ctrl <- out$n_expr_ctrl / out$n_ctrl_cells
-  low_src_det_gate <- (out$z < 0) & is.finite(out$det_ctrl) & (out$det_ctrl < .EFDR_MIN_SRC_DET)
+  out$det_ctrl <- gh$values$det_ctrl
+  low_src_det_gate <- gh$hits$loss_from_trace
   if (on("loss_from_trace")) out$empirical_p[low_src_det_gate] <- 1
   if (on("loss_from_trace")) out$gate_reason <- note_gate(out$gate_reason, low_src_det_gate, "loss_from_trace")
   # too_few_cells (BOTH directions): was the thinner arm powered to see THIS gene? Expected
@@ -799,11 +1048,10 @@ annotate_empirical_fdr_model <- function(model, deg_tbl, log_ratio = NULL, detec
   # well-detected gene callable in a small cell type and gates a trace gene even in a large one;
   # the flat floor it replaces could do neither. Symmetric on purpose: it also covers thin-arm
   # GAINS, which the control-split null structurally cannot generate. NA counts -> not gated.
-  out$det_pert  <- out$n_expr_pert / out$n_pert_cells
-  out$max_det   <- pmax(out$det_ctrl, out$det_pert, na.rm = TRUE)
-  out$expected_detections <- out$thin_arm_cells * out$max_det
-  underpowered_gate <- is.finite(out$expected_detections) &
-    out$expected_detections < .EFDR_MIN_EXPECTED
+  out$det_pert  <- gh$values$det_pert
+  out$max_det   <- gh$values$max_det
+  out$expected_detections <- gh$values$expected_detections
+  underpowered_gate <- gh$hits$too_few_cells
   if (on("too_few_cells")) out$empirical_p[underpowered_gate] <- 1
   if (on("too_few_cells")) out$gate_reason <- note_gate(out$gate_reason, underpowered_gate, "too_few_cells")
 
@@ -824,20 +1072,25 @@ annotate_empirical_fdr_model <- function(model, deg_tbl, log_ratio = NULL, detec
     out$gate_reason <- note_gate(out$gate_reason, flat_floor_gate, "flat_cell_floor")
   }
 
-  # empirical_fdr: BH-adjust EACH floor within the cell group, then take the max q -- NOT
+  # empirical_fdr: an FDR for EACH floor within the cell group, then the max -- NOT
   # BH(empirical_p) (the per-gene max compresses the p-distribution so BH crushes real hits).
-  # Adjusting each floor in its own distribution lets the tiny ashr q survive while the gene must
-  # still clear both q's. A missing tail -> 0 (non-constraining), matching the empirical_p max().
+  # The ashr floor is a local false sign rate, so its FDR is ashr's s-value (.efdr_svalue); the
+  # tail floor is a p-value, so it is BH-adjusted. The gene must clear both.
+  # Only TESTED genes enter either: a gene stopped by an applied gate (gate_reason set) can never be
+  # called, so it is not a test. It is left out of the s-value and out of BH's count, and gets fdr 1.
+  # A missing tail -> 0 (non-constraining), matching the empirical_p max().
+  out$.tested <- is.na(out$gate_reason)
   out <- out %>%
     dplyr::group_by(dplyr::across(all_of(group_col))) %>%
     dplyr::mutate(
-      .q_ashr = stats::p.adjust(pmax(.data$p_ashr, 0), "BH"),
-      .q_tail = stats::p.adjust(dplyr::coalesce(.data$p_tail, 0), "BH"),
+      .q_ashr = .efdr_over_tested(pmax(.data$p_ashr, 0), .data$.tested, .efdr_svalue),
+      .q_tail = .efdr_over_tested(dplyr::coalesce(.data$p_tail, 0), .data$.tested,
+                                  function(p) stats::p.adjust(p, "BH")),
       empirical_fdr = pmax(.data$.q_ashr, .data$.q_tail)) %>%
     dplyr::ungroup()
   out$empirical_fdr[out$empirical_p >= 1] <- 1           # gated (uncallable) genes: fdr = 1 too
   out <- out %>%
-    dplyr::select(-".dir", -".a", -".thin_is_ko", -".q_ashr", -".q_tail")  # keep p_ashr/p_tail/thin_arm_cells/K_*
+    dplyr::select(-".dir", -".a", -".thin_is_ko", -".q_ashr", -".q_tail", -".tested")  # keep p_ashr/p_tail/thin_arm_cells/K_*
   # Per-experiment efdr diagnostics (attached as an attribute so callers -- e.g. the mcclintock
   # decorator stage -- can persist them; the located min-arm K in particular is otherwise only in
   # the log). Counts are gate MEMBERSHIP (a call may satisfy more than one gate, so they need not sum).
@@ -859,6 +1112,8 @@ annotate_empirical_fdr_model <- function(model, deg_tbl, log_ratio = NULL, detec
     n_gate_low_ctrl_det   = sum(low_src_det_gate, na.rm = TRUE),
     n_gate_too_few_cells  = sum(underpowered_gate, na.rm = TRUE),
     n_gate_not_replicated = sum(not_replicated_gate, na.rm = TRUE),
+    n_tail_by_embryos     = as.integer(n_by_embryos),
+    n_tail_zero_count     = as.integer(n_zero_count_tail),
     stringsAsFactors = FALSE)
   out
 }

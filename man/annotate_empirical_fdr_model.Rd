@@ -2,7 +2,7 @@
 % Please edit documentation in R/empirical_fdr_model.R
 \name{annotate_empirical_fdr_model}
 \alias{annotate_empirical_fdr_model}
-\title{Annotate a DEG table with per-gene empirical p and BH FDR.}
+\title{Annotate a DEG table with per-gene empirical p and FDR.}
 \usage{
 annotate_empirical_fdr_model(
   model,
@@ -56,13 +56,13 @@ least one arm for the \code{not_replicated} gate to pass it (default
 \code{.EFDR_MIN_REP_EMB} = 2). Needs \code{counts} to carry \code{n_emb_ctrl} / \code{n_emb_pert}
 (produced by \code{.efdr_arm_counts}); without them nothing is gated on this axis.}
 
-\item{group_col}{Column to BH-adjust within (default \code{cell_group}).}
+\item{group_col}{Column the FDR is computed within (default \code{cell_group}).}
 }
 \value{
 \code{deg_tbl} with added \code{empirical_p} and \code{empirical_fdr}.
 }
 \description{
-Annotate a DEG table with per-gene empirical p and BH FDR.
+Annotate a DEG table with per-gene empirical p and FDR.
 }
 \details{
 The tail null is conditioned on \strong{expression x thin-arm cell count}
@@ -71,4 +71,19 @@ kept while a thin-arm sampling artifact of the same |z| is demoted. Each call
 is matched on \code{min(n_ctrl_cells, n_pert_cells)} (the thinner arm) and the sign
 of the effect \strong{in that thin arm}, which generalizes to perturbation-heavy
 designs (where the control arm is the thin one). \code{empirical_p = max(p_ashr, p_tail)}: the empirical step may only \emph{demote} a call ashr made.
+\code{empirical_fdr = max(s-value(p_ashr), BH(p_tail))} within \code{group_col}: ashr's s-value (the mean lfsr of
+every gene with an lfsr no larger, the estimated false sign rate among the genes called at that lfsr;
+see \code{.efdr_svalue()}) on the ashr side, Benjamini-Hochberg on the tail side. Both are taken over the
+tested genes only: a gene stopped by an applied gate is not a test, so it does not enter the s-value or
+BH's count, and gets 1.
 }
+\section{Tail p, by embryos and for zero-count genes}{
+ When the model has embryo-matched tables
+(\code{by_embryos}, see \code{\link[=train_efdr_model]{train_efdr_model()}}), a gene's tail p is read from the table of the nearest
+embryo knot to the embryos in its contrast's thinner group (\code{n_pert_pb} or \code{n_ctrl_pb} from
+\code{support}; without them, the most embryos detecting any gene of the cell type in that group); the
+pooled table is used where that count is missing. A gene the DEG test scored from the count
+likelihood (a finite \code{zero_count_z}: no counts in exactly one group) takes its tail p from the
+model's \code{zero_count_null} instead, where one is available for its knot and direction.
+}
+

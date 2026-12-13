@@ -13,7 +13,8 @@ train_efdr_model(
   we = 0.75,
   wc = 0.4,
   min_n = 40L,
-  max_we = 2.5
+  max_we = 2.5,
+  by_embryos = TRUE
 )
 }
 \arguments{
@@ -30,9 +31,19 @@ log_mean_expression, z, n_pert_cells).}
 quantiles are estimated over; widened adaptively until \code{min_n} draws are in.}
 
 \item{min_n}{Minimum null draws required in a window before its quantiles are used.}
+
+\item{by_embryos}{Also train one table per embryo knot (\code{.EFDR_EMBRYO_KNOTS}), each on the null
+genes whose relabelled group has within \code{.EFDR_EMBRYO_BAND}-fold of that many embryos in the
+cell type (\code{n_pert_pb}); a knot with fewer than \code{.EFDR_MIN_KNOT_ROWS} such genes, or without both
+directions, gets none. A contrast reads the table of the nearest knot to the embryos in its
+thinner group (see \code{\link[=annotate_empirical_fdr_model]{annotate_empirical_fdr_model()}}). Needs \code{n_pert_pb} in \code{null}.}
 }
 \value{
-An \code{efdr_model}: per-direction 2-D tail surfaces on (egrid x lcgrid).
+An \code{efdr_model}: per-direction 2-D tail surfaces on (egrid x lcgrid) pooled over every
+split (\code{surf}), plus, when the null carries what they need, \code{by_embryos} (\code{knots} and one
+model per knot) and \code{zero_count_null} (the tested null genes with no counts in one group:
+\code{z} = their likelihood-ratio z, \code{thin_empty} = whether the empty group is the thinner one by
+cells, \code{n_pert_pb}).
 }
 \description{
 Models the null upper tail of |z| as a LOCAL-EMPIRICAL surface over \strong{expression
