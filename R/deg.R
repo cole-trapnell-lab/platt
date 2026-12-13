@@ -2089,7 +2089,7 @@ compare_gene_expression_within_node <- function(cell_group,
   # (contrast_helper scores those from the count likelihood). Never fatal: without them those genes keep
   # ashr's lfsr from the half-count standard error.
   raw_umis <- tryCatch(.raw_umis_by_perturbation(ccs, cg_pb_cds), error = function(e) {
-    message(sprintf("%s: raw UMI totals unavailable (%s); zero-count genes keep the half-count lfsr", cell_group, conditionMessage(e)))
+    warning(sprintf("%s: raw UMI totals unavailable (%s); zero-count genes keep the half-count lfsr", cell_group, conditionMessage(e)), call. = FALSE)
     NULL
   })
 
@@ -2693,8 +2693,9 @@ zero_count_scores <- function(effect, centre = 0, umis_1, umis_2, cells_1, cells
   pert <- colData(cg_pb_cds)$perturbation
   lev <- if (is.factor(pert)) levels(pert) else sort(unique(as.character(pert)))
   cell_pert <- as.character(pert)[match(cell_pb[keep], pb_ids)]
+  # dgCMatrix, not the generic CsparseMatrix: a BPCells-backed matrix converts only to the former
   X <- methods::as(SingleCellExperiment::counts(ccs@cds)[rownames(cg_pb_cds), rownames(cga)[keep], drop = FALSE],
-                   "CsparseMatrix")
+                   "dgCMatrix")
   A <- Matrix::sparseMatrix(i = seq_along(cell_pert), j = match(cell_pert, lev), x = 1,
                             dims = c(length(cell_pert), length(lev)), dimnames = list(NULL, lev))
   K <- as.matrix(X %*% A)
