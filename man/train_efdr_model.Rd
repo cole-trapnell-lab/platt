@@ -19,7 +19,8 @@ train_efdr_model(
 }
 \arguments{
 \item{null}{Output of \code{\link[=build_empirical_null]{build_empirical_null()}} (gene_short_name, cell_group,
-log_mean_expression, z, n_pert_cells).}
+log_mean_expression, z, n_pert_cells). When it has \code{tested}, every table is trained on the
+tested genes only (those no applied gate stops), the genes a real contrast is scored on.}
 
 \item{detection}{Unused (kept for back-compat with callers).}
 

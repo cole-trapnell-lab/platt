@@ -697,7 +697,8 @@ efdr_support_from_coldata <- function(coldata,
 #' `dn` = the gene is lower in that thin arm (z<0), `up` = higher.
 #'
 #' @param null Output of [build_empirical_null()] (gene_short_name, cell_group,
-#'   log_mean_expression, z, n_pert_cells).
+#'   log_mean_expression, z, n_pert_cells). When it has `tested`, every table is trained on the
+#'   tested genes only (those no applied gate stops), the genes a real contrast is scored on.
 #' @param detection Unused (kept for back-compat with callers).
 #' @param taus Quantile levels (tail-concentrated) the surface is evaluated at.
 #' @param egrid,lcgrid Expression and log10(thin-arm cells + 1) grids evaluated on.
@@ -719,10 +720,15 @@ train_efdr_model <- function(null, detection = NULL, taus = .EFDR_TAUS,
                              egrid = .EFDR_EGRID, lcgrid = .EFDR_LCGRID,
                              we = 0.75, wc = 0.4, min_n = 40L, max_we = 2.5,
                              by_embryos = TRUE) {
-  model <- .efdr_train_surface(null, taus = taus, egrid = egrid, lcgrid = lcgrid,
+  # A gene an applied gate stops (`tested` FALSE) is never scored in a real contrast, so it must not shape the
+  # tail tables a real contrast is read against; gated genes carry far heavier |z| tails than tested ones.
+  # A null without `tested` (built before the gates were recorded on it) trains on every row, as before.
+  tested <- if ("tested" %in% names(null)) null$tested %in% TRUE else rep(TRUE, nrow(null))
+  nt <- null[tested, , drop = FALSE]
+  model <- .efdr_train_surface(nt, taus = taus, egrid = egrid, lcgrid = lcgrid,
                                we = we, wc = wc, min_n = min_n, max_we = max_we)
   if (by_embryos && "n_pert_pb" %in% names(null)) {
-    zt <- null[is.finite(null$z), , drop = FALSE]          # the rows the tail tables are trained on
+    zt <- nt[is.finite(nt$z), , drop = FALSE]              # the rows the tail tables are trained on
     np <- zt$n_pert_pb
     knots <- list()
     for (k in .EFDR_EMBRYO_KNOTS) {
@@ -736,7 +742,6 @@ train_efdr_model <- function(null, detection = NULL, taus = .EFDR_TAUS,
     if (length(knots)) model$by_embryos <- list(knots = as.numeric(names(knots)), models = unname(knots))
   }
   if (all(c("zero_count_z", "n_pert_pb", "n_ctrl_cells", "n_pert_cells") %in% names(null))) {
-    tested <- if ("tested" %in% names(null)) null$tested %in% TRUE else rep(TRUE, nrow(null))
     keep <- tested & is.finite(null$zero_count_z)
     if (any(keep)) {
       thin_is_ko <- null$n_pert_cells[keep] <= null$n_ctrl_cells[keep]
