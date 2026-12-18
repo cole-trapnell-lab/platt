@@ -51,7 +51,8 @@ standard errors (the previous rule, still used by the cell-state-graph contrasts
 result gains the columns \code{zero_count_z} and \code{zero_count_expected_umis}, and a gene with no counts in
 exactly one state has its \code{p_value} (the lfsr) replaced by the one from the count likelihood under the
 prior ashr fitted here (see \code{zero_count_scores()}). Its effect, standard error and shrunken effect are
-unchanged.}
+unchanged. The centring (when \code{ash.control$mode} gives an interval) then uses only the genes with UMIs
+in both states.}
 }
 \value{
 A tibble containing the contrast results, including raw and shrunken log fold changes, standard errors, p-values, and other metrics.

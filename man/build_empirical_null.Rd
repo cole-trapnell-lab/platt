@@ -22,7 +22,13 @@ build_empirical_null(
   seed = 42L,
   max_simultaneous_genes = 2000L,
   write_dir = tempfile("efdr_null_"),
-  verbose = TRUE
+  verbose = TRUE,
+  batch_col = NULL,
+  null_draws = c("random", "collection_matched"),
+  collection_col = batch_col,
+  collection_sets = NULL,
+  time_col = "timepoint",
+  n_draws = 70L
 )
 }
 \arguments{
@@ -54,11 +60,36 @@ with (see \code{\link[=annotate_empirical_fdr_model]{annotate_empirical_fdr_mode
 \code{flat_cell_floor} gate is not applied to the null.}
 
 \item{nperm, cores, max_simultaneous_genes, seed, write_dir, verbose}{Pass-through / control.}
+
+\item{batch_col}{Optional colData column holding each embryo's collection batch. When given, every
+control split is fitted with the batch term (see \code{compare_genes_within_state_graph()}), as the real
+contrasts are. \code{NULL} (default): no batch term.}
+
+\item{null_draws}{How the fake knockouts are drawn. "random" (default): \code{n_reps} random draws of each
+size in \code{n_perturb_grid} from all control embryos. "collection_matched": \code{n_draws} draws, each copying
+the collection set of a real knockout chosen at random from \code{collection_sets}, and taking half the
+control embryos of each of those collections, balanced by \code{time_col} (a collection-timepoint with one
+control embryo gives it with probability one half). Needs \code{collection_col} and \code{collection_sets}.
+Draw \code{i} (counting draws that came out empty and were redrawn) uses seed \code{seed + 5000 + i}.}
+
+\item{collection_col}{For "collection_matched": colData column naming each embryo's collection
+(default \code{batch_col}). Separate from \code{batch_col} so the draws can be matched without a batch term in
+the fit.}
+
+\item{collection_sets}{For "collection_matched": a list with one element per real knockout, each the
+collection batches holding that knockout's embryos.}
+
+\item{time_col}{For "collection_matched": colData column the half-draws are balanced on (\code{NULL}: not
+balanced).}
+
+\item{n_draws}{For "collection_matched": number of fake knockouts.}
 }
 \value{
 A tibble with one row per null gene test: cell_group, log_mean_expression, z,
 zero_count_z (the likelihood-ratio z of a gene with no counts in one group, else NA),
-tested, n_pert_pb, n_pert_cells, n_ctrl_cells, log_ratio, split_rep.
+tested, n_pert_pb, n_pert_cells, n_ctrl_cells, log_ratio, split_rep. With "collection_matched", the
+attribute \code{null_draws} records each draw (split_rep, the knockout set copied, its collections, the
+embryos drawn, the seed).
 }
 \description{
 Relabels control samples as a pseudo-perturbation at several split sizes, runs

@@ -63,7 +63,9 @@ test_that("contrast_helper rescores only genes with one empty group, and only th
   counts <- cbind(ko = f$umis_1, ctrl = f$umis_2); rownames(counts) <- f$ids
   run <- function(...) contrast_helper("ko", "ctrl", PEM, PSEM, n = 40, cv_threshold = 100,
                                        ash.control = list(mode = c(-10, 10)), disp = disp, ...)
-  old <- run(); new <- run(counts = counts, cells = c(ko = 250, ctrl = 1000))
+  # UMIs without cells change only the centring (on genes counted in both groups); with cells the zero-count
+  # genes are rescored as well, at that same centre
+  old <- run(counts = counts); new <- run(counts = counts, cells = c(ko = 250, ctrl = 1000))
   zero <- f$umis_1 == 0
   expect_true(all(c("zero_count_z", "zero_count_expected_umis") %in% names(new)))
   expect_false("zero_count_z" %in% names(old))

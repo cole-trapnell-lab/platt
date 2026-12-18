@@ -42,7 +42,9 @@ conditioned on. Genes in cell types with no match fall back to ashr only.}
 
 \item{gates}{Character vector of the uncallability gates to APPLY, from
 \code{.EFDR_GATES}. Defaults to \code{.EFDR_DEFAULT_GATES} = \code{too_few_embryos},
-\code{not_replicated}, \code{too_few_cells}. The previous policy's other five gates
+\code{not_replicated}, \code{too_few_cells}, \code{no_shared_batch_umis} (the last fires only on a table from a fit
+with a collection batch term, which carries \code{n_shared_batches}, \code{umi_pert_shared} and
+\code{umi_ctrl_shared}). The previous policy's other five gates
 (\code{not_detected_anywhere}, \code{gain_from_zero}, \code{gain_no_counts},
 \code{loss_from_trace}, and \code{flat_cell_floor}, the retired per-experiment cell
 floor K) are off by default because each is subsumed; pass them explicitly

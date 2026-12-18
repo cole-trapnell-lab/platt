@@ -221,12 +221,21 @@ classify_gene_patterns <- function(state_graph,
 #' (a state's parents), such a group adds nothing to the total or its standard error (see
 #' `combine_log_states()`), as the fitted values' negligible weight does.
 #'
+#' With `batch_col` the model gains a fixed collection-batch term; see `closed_form_batch_coefficients()`.
+#'
 #' @param cds pseudobulk cell_data_set with `Size_Factor` and the grouping column set.
 #' @param term grouping column (the model's only factor).
 #' @param abs_expr_thresh as in `collect_coefficients_for_shrinkage()`.
+#' @param batch_col optional colData column holding each pseudobulk's collection batch. `NULL` (default):
+#'   no batch term.
+#' @param control_level the control level of `term` (the pipeline relabels every control id to "Control").
 #' @return the same structure as `collect_coefficients_for_shrinkage()`.
 #' @keywords internal
-closed_form_state_coefficients <- function(cds, term = "cell_group", abs_expr_thresh = 1e-3) {
+closed_form_state_coefficients <- function(cds, term = "cell_group", abs_expr_thresh = 1e-3,
+                                           batch_col = NULL, control_level = "Control") {
+  if (!is.null(batch_col))
+    return(closed_form_batch_coefficients(cds, term = term, batch_col = batch_col,
+                                          control_level = control_level, abs_expr_thresh = abs_expr_thresh))
   Y <- methods::as(SingleCellExperiment::counts(cds), "CsparseMatrix")
   sf <- SummarizedExperiment::colData(cds)$Size_Factor
   grp <- factor(SummarizedExperiment::colData(cds)[[term]])
@@ -254,4 +263,121 @@ closed_form_state_coefficients <- function(cds, term = "cell_group", abs_expr_th
   dimnames(coefficients) <- dimnames(stderr) <- list(rownames(Y), levels(grp))
   tibble::tibble(coefficients = coefficients, stdev.unscaled = stderr, sigma = dispersion,
                  df.residual = rep(df, nrow(Y)), trend = mean_expr, est_dispersion = dispersion, disp_fit = disp_fit)
+}
+
+# The pseudobulks' collection batches and the batches holding both sides of a one-perturbation contrast.
+# NULL unless `term` has exactly the control level and one other level. Stops if a pseudobulk has no batch.
+.contrast_batch_parts <- function(cds, term = "perturbation", batch_col, control_level = "Control") {
+  cd <- SummarizedExperiment::colData(cds)
+  if (!batch_col %in% colnames(cd))
+    stop("collection batch term: column '", batch_col, "' is not in the pseudobulks' colData")
+  grp <- as.character(cd[[term]]); bt <- as.character(cd[[batch_col]])
+  if (anyNA(bt)) stop("collection batch term: ", sum(is.na(bt)), " pseudobulk(s) have no '", batch_col, "'")
+  lv <- levels(factor(cd[[term]])); oth <- setdiff(lv, control_level)
+  if (!(control_level %in% lv) || length(oth) != 1) return(NULL)
+  isc <- grp == oth
+  shared <- sort(intersect(unique(bt[isc]), unique(bt[!isc])))
+  list(grp = grp, bt = bt, isc = isc, lv = lv, oth = oth, shared = shared)
+}
+
+#' Closed-form quasi-Poisson fit of `~ 0 + perturbation + <batch>` for one perturbation against controls
+#'
+#' Model, per gene: log E[y_j] = log Size_Factor_j + beta_{pert(j)} + gamma_{batch(j)}, Pearson dispersion.
+#' With one perturbation level c and the controls k, the fit depends only on the per-(level, batch) sums of
+#' counts K and Size_Factor O:
+#' * a batch holding only controls (or only c) has its own gamma, is fitted exactly and informs the
+#'   dispersion only;
+#' * theta = beta_c - beta_k is the common rate ratio over the shared batches C' (those holding both c and
+#'   controls): sum over b in C' of mu_cb = K_c(C'), with mu_cb = T_b O_cb e^theta / (O_cb e^theta + O_kb)
+#'   and T_b = K_cb + K_kb (closed form for one batch; Newton for several, over all genes at once);
+#' * Var(theta) = phi / I, with I = sum over b in C' of mu_cb mu_kb / T_b (the batch terms profiled out);
+#' * dispersion = Pearson statistic over all pseudobulks / (pseudobulks - batches present - 1), then the same
+#'   GAM trend as `closed_form_state_coefficients()`.
+#'
+#' The output keeps contrast_helper's per-level interface, so its quadrature sum gives Var(theta) exactly:
+#' level c is log(K_c(C') / O_c(C')) with se^2 = disp_fit / K_c(C'); the control level is level c minus
+#' theta (the control rate standardised to c's batches), with se^2 = disp_fit (1 / I - 1 / K_c(C')). A side
+#' with no counts in C' gets the empty-level code (log(abs_expr_thresh) - 20, infinite standard error).
+#' Genes with no counts in C' on either side, and every gene of a cell type with no shared batch, carry no
+#' information about the contrast. They take the fit without the batch term (left empty on both sides, each
+#' side would be floored to a different value by contrast_helper and all of them would share one nonzero
+#' effect that moves the centring), and `annotate_empirical_fdr_model()` marks them untested
+#' (`no_shared_batch_umis`) from the `n_shared_batches` / `umi_*_shared` columns the DEG table carries.
+#'
+#' @inheritParams closed_form_state_coefficients
+#' @return the same structure as `closed_form_state_coefficients()`.
+#' @keywords internal
+closed_form_batch_coefficients <- function(cds, term = "perturbation", batch_col, control_level = "Control",
+                                           abs_expr_thresh = 1e-3) {
+  pp <- .contrast_batch_parts(cds, term, batch_col, control_level)
+  if (is.null(pp))
+    stop("collection batch term: expected the levels ", control_level, " + one perturbation; got ",
+         paste(levels(factor(SummarizedExperiment::colData(cds)[[term]])), collapse = "/"))
+  pooled <- function() closed_form_state_coefficients(cds, term = term, abs_expr_thresh = abs_expr_thresh)
+  Y <- methods::as(SingleCellExperiment::counts(cds), "CsparseMatrix")
+  sf <- SummarizedExperiment::colData(cds)$Size_Factor
+  n <- ncol(Y); G <- nrow(Y)
+  cell <- factor(paste(ifelse(pp$isc, "c", "k"), pp$bt, sep = "|"))
+  A <- Matrix::sparseMatrix(i = seq_len(n), j = as.integer(cell), x = 1, dims = c(n, nlevels(cell)),
+                            dimnames = list(NULL, levels(cell)))
+  K <- as.matrix(Y %*% A); O <- Matrix::colSums(A * sf); S2 <- as.matrix((Y^2) %*% (A / sf))
+  rate <- sweep(K, 2, O, "/")                                           # exact per-cell rates outside C'
+  ic <- match(paste("c", pp$shared, sep = "|"), levels(cell)); ik <- match(paste("k", pp$shared, sep = "|"), levels(cell))
+  ident <- length(pp$shared) > 0
+  KcS <- if (ident) rowSums(K[, ic, drop = FALSE]) else rep(0, G)
+  KkS <- if (ident) rowSums(K[, ik, drop = FALSE]) else rep(0, G)
+  theta <- rep(NA_real_, G); I <- rep(NA_real_, G)
+  fin <- KcS > 0 & KkS > 0
+  if (any(fin)) {
+    Oc <- O[ic]; Ok <- O[ik]; Tm <- K[fin, ic, drop = FALSE] + K[fin, ik, drop = FALSE]
+    th <- log(KcS[fin] / sum(Oc)) - log(KkS[fin] / sum(Ok))              # exact when |C'| = 1
+    OkM <- matrix(Ok, nrow(Tm), length(Ok), byrow = TRUE)
+    for (it in 1:200) {
+      Ec <- outer(exp(th), Oc); D <- Ec + OkM; muc <- Tm * Ec / D
+      f <- rowSums(muc) - KcS[fin]; Ii <- rowSums(muc * OkM / D)
+      st <- pmax(pmin(f / Ii, 1), -1); st[!is.finite(st)] <- 0; th <- th - st
+      if (max(abs(st)) < 1e-10) break
+    }
+    Ec <- outer(exp(th), Oc); D <- Ec + OkM; a <- Tm / D
+    rate[fin, ik] <- a; rate[fin, ic] <- a * exp(th)                     # rows = genes: exp(th) recycles down columns
+    theta[fin] <- th; I[fin] <- rowSums((a * Ec) * (a * OkM) / pmax(Tm, 1e-300))
+  }
+  # Pearson: sum y^2 / mu - sum y (each level-batch cell's fitted total equals its observed total or, within C',
+  # each batch's pair total, so sum mu = sum y)
+  chi <- rowSums(ifelse(rate > 0, S2 / rate, 0)) - rowSums(K)
+  df <- n - (length(unique(pp$bt)) + as.integer(ident))
+  dispersion <- chi / df
+  mean_expr <- rowSums(K) / n
+  gam_df <- data.frame(dispersion = dispersion, mean_expr = mean_expr)
+  okg <- is.finite(log(gam_df$dispersion)) & is.finite(log(gam_df$mean_expr))
+  has_counts <- mean_expr > 0
+  disp_fit <- ifelse(is.finite(dispersion) & dispersion > 0, dispersion, 1)
+  fit <- tryCatch(mgcv::gam(log(dispersion) ~ s(log(mean_expr), bs = "cs"), data = gam_df[okg, ]),
+                  error = function(e) { message("dispersion GAM failed, using raw dispersion; reason: ", e$message); NULL })
+  if (!is.null(fit)) disp_fit[has_counts] <- as.numeric(exp(stats::predict(fit, newdata = gam_df[has_counts, , drop = FALSE])))
+  empty <- log(abs_expr_thresh) - 20
+  OcS <- if (ident) sum(O[ic]) else NA_real_; OkV <- if (ident) O[ik] else numeric(0)
+  coef_c <- ifelse(KcS > 0, log(KcS / OcS), empty); se_c <- ifelse(KcS > 0, sqrt(disp_fit / KcS), Inf)
+  coef_k <- rep(empty, G); se_k <- rep(Inf, G)
+  coef_k[fin] <- coef_c[fin] - theta[fin]
+  se_k[fin] <- sqrt(disp_fit[fin] * pmax(1 / I[fin] - 1 / KcS[fin], 0))
+  ko <- KcS == 0 & KkS > 0                                               # c empty in C': control rate at c's exposure
+  if (any(ko)) {
+    std <- as.vector(K[ko, ik, drop = FALSE] %*% (O[ic] / OkV)) / OcS
+    coef_k[ko] <- log(std); se_k[ko] <- sqrt(disp_fit[ko] / KkS[ko])
+  }
+  coefficients <- cbind(coef_c, coef_k); stderr <- cbind(se_c, se_k)
+  colnames(coefficients) <- colnames(stderr) <- c(pp$oth, control_level)
+  noinfo <- if (ident) KcS == 0 & KkS == 0 else rep(TRUE, G)
+  if (any(noinfo)) {
+    po <- pooled()
+    stopifnot(is.null(rownames(po$coefficients)) || identical(rownames(po$coefficients), rownames(Y)),
+              all(c(pp$oth, control_level) %in% colnames(po$coefficients)))
+    coefficients[noinfo, ] <- po$coefficients[noinfo, c(pp$oth, control_level), drop = FALSE]
+    stderr[noinfo, ] <- po$stdev.unscaled[noinfo, c(pp$oth, control_level), drop = FALSE]
+  }
+  coefficients <- coefficients[, pp$lv, drop = FALSE]; stderr <- stderr[, pp$lv, drop = FALSE]
+  rownames(coefficients) <- rownames(stderr) <- rownames(Y)
+  tibble::tibble(coefficients = coefficients, stdev.unscaled = stderr, sigma = dispersion,
+                 df.residual = rep(df, G), trend = mean_expr, est_dispersion = dispersion, disp_fit = disp_fit)
 }

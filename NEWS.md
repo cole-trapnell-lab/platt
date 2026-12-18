@@ -1,3 +1,46 @@
+# platt 0.3.0
+
+Changes to the knockout-vs-control DEG test (`compare_genes_within_state_graph()`,
+`compare_gene_expression_within_node()`) and its empirical null. Shrunken fold
+changes stay ashr's.
+
+## Changes that alter results with default arguments
+
+* Half-count standard error: a group with no counts for a gene is scored as
+  half a count, `sqrt(disp / 0.5)`, added in quadrature to the other group's.
+  The cell-state-graph contrasts keep the smaller-SE rule.
+* Genes with no counts in exactly one group are scored from the count
+  likelihood (`zero_count_scores()`). New columns `zero_count_z`,
+  `zero_count_expected_umis`.
+* `empirical_fdr` is `max(s-value of lfsr, BH of the tail p)` within the cell
+  type, over the tested genes only (gated genes get 1).
+* `build_empirical_null()`: `n_reps` splits per size, `n_cell_types = 0` for
+  every cell type, default split sizes 3–42 embryos. `train_efdr_model()` fits
+  tail tables matched on embryos and a null for zero-count genes, which
+  `annotate_empirical_fdr_model()` reads.
+* `contrast_helper()` centres a knockout contrast on the median effect of the
+  genes with UMIs in both groups, within the same window. Before, genes with no
+  UMIs in one group, which sit at that group's floor value, could set the
+  median and shift every effect in the cell type. Contrasts given no UMIs (the
+  cell-state-graph contrasts) centre as before.
+
+## New options (off unless asked for)
+
+* `batch_col` (`compare_genes_within_state_graph()`,
+  `compare_gene_expression_within_node()`, `build_empirical_null()`): fit
+  `~ 0 + perturbation + <batch>` in closed form
+  (`closed_form_batch_coefficients()`). The effect is estimated within the
+  collection batches holding both the perturbation and its controls; the
+  zero-count likelihood reads only those batches' UMIs. The table gains
+  `n_shared_batches`, `umi_pert_shared` and `umi_ctrl_shared`.
+* Gate `no_shared_batch_umis`, in `.EFDR_DEFAULT_GATES`: with a batch term, a
+  gene with no UMIs in the shared batches (or every gene of a cell type with
+  none) is untested. Never fires on a table from a fit without a batch term.
+* `build_empirical_null(null_draws = "collection_matched", collection_sets = )`:
+  each fake knockout copies the collection set of a real knockout chosen at
+  random and takes half the control embryos of each of those collections,
+  balanced by timepoint. The draws are returned as the `null_draws` attribute.
+
 # platt 0.2.0
 
 First versioned release since `0.1.0`. Before this, every build from that

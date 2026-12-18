@@ -1254,6 +1254,14 @@ collect_coefficients_for_shrinkage <- function(cds, model_tbl, abs_expr_thresh, 
 #'   term, over all of a cell group's genes at once (see `closed_form_state_coefficients()`); "monocle"
 #'   always calls `monocle3::fit_models()` in blocks of `max_simultaneous_genes`. With a nuisance term the
 #'   monocle fit is used either way.
+#' @param batch_col Optional colData column holding each embryo's collection batch (e.g. "collection_batch").
+#'   When given, each perturbation is fitted against the controls with a fixed batch term,
+#'   `~ 0 + perturbation + <batch_col>` (closed form, `closed_form_batch_coefficients()`): its effect is
+#'   estimated within the batches holding both the perturbation and controls, the zero-count likelihood
+#'   reads only those batches' UMIs, and the table gains `n_shared_batches`, `umi_pert_shared` and
+#'   `umi_ctrl_shared` (genes with none are marked untested by `annotate_empirical_fdr_model()`). Needs
+#'   `fit_method = "closed_form"`, no nuisance term, and one perturbation per call. `NULL` (default): no
+#'   batch term.
 #' @param filter_mode Gene filtering strategy ("global" uses aggregate detection, "by_background_count" uses per-cell-type background rates).
 #' @param perf_summary_path Optional path to a TSV where runtime and filtering diagnostics will be appended.
 #' @param profile Whether to enable Rprof profiling for the DEG run.
@@ -1297,6 +1305,7 @@ compare_genes_within_state_graph <- function(ccs,
                                              profile = FALSE,
                                              profile_out = NULL,
                                              fit_method = c("closed_form", "monocle"),
+                                             batch_col = NULL,
                                              ...) {
   # to do make sure that ccs and state graph match
   # check if all nodes in the state graph exist in the cds
@@ -1306,6 +1315,13 @@ compare_genes_within_state_graph <- function(ccs,
   # }
   filter_mode <- .match_filter_mode(filter_mode)
   fit_method <- match.arg(fit_method)
+  if (!is.null(batch_col)) {
+    if (fit_method != "closed_form" || stringr::str_replace_all(nuisance_model_formula_str, "~", "") != "0")
+      stop("batch_col needs fit_method = \"closed_form\" and no nuisance term")
+    if (!batch_col %in% colnames(colData(ccs@cds)))
+      stop("batch_col: column '", batch_col, "' is not in the cells' colData")
+    message("DEG fit with a collection batch term: ~ 0 + perturbation + ", batch_col)
+  }
   perf_enabled <- is.null(perf_summary_path) == FALSE
   if (perf_enabled) {
     dir.create(dirname(perf_summary_path), recursive = TRUE, showWarnings = FALSE)
@@ -1595,6 +1611,7 @@ compare_genes_within_state_graph <- function(ccs,
               max_simultaneous_genes = max_simultaneous_genes,
               fit_method = fit_method,
               nuisance_model_formula_str = nuisance_model_formula_str,
+              batch_col = batch_col,
               min_cells_per_pseudobulk = min_cells_per_pseudobulk,
               write_dir = write_dir,
               cv_threshold = cv_threshold,
@@ -1716,6 +1733,8 @@ compare_genes_within_state_graph <- function(ccs,
 #'   "monocle" fits each gene with `monocle3::fit_models()` in blocks of `max_simultaneous_genes`, with a
 #'   trend per block. With a nuisance term (e.g. a time spline) there is no closed form and the monocle
 #'   fit is used either way.
+#' @param batch_col Optional colData column of the pseudobulks holding each one's collection batch; see
+#'   `compare_genes_within_state_graph()`. Needs one perturbation and the closed-form fit.
 #' @param return_perf Logical. Whether to return performance diagnostics alongside results.
 #'
 #' @return A data frame with perturbation effects, or NULL if write_dir is specified.
@@ -1760,6 +1779,7 @@ compare_gene_expression_within_node <- function(cell_group,
                                                 cores = 1,
                                                 max_simultaneous_genes = NULL,
                                                 fit_method = c("closed_form", "monocle"),
+                                                batch_col = NULL,
                                                 cv_threshold = NULL,
                                                 return_perf = FALSE,
                                                 alpha = 0.05,
@@ -1963,12 +1983,27 @@ compare_gene_expression_within_node <- function(cell_group,
   n_models_total <- 0
   n_models_non_fail <- 0
   message(paste0("\tregressing with formula ", full_model_str))
+  batch_parts <- NULL
+  if (!is.null(batch_col)) {
+    if (fit_method != "closed_form" || nuisance_model_formula_str != "0")
+      stop("batch_col needs fit_method = \"closed_form\" and no nuisance term")
+    if (length(control_ids) != 1)
+      stop("batch_col: expected one (relabelled) control level, got ", paste(control_ids, collapse = "/"))
+    batch_parts <- .contrast_batch_parts(cg_pb_cds, "perturbation", batch_col, control_ids)
+    if (is.null(batch_parts))
+      stop("batch_col: expected ", control_ids, " + one perturbation in ", cell_group, ", got ",
+           paste(levels(factor(colData(cg_pb_cds)$perturbation)), collapse = "/"))
+    message("\tcollection batch term: ", length(batch_parts$shared), " batch(es) hold both ", batch_parts$oth,
+            " and ", control_ids, " (", paste(batch_parts$shared, collapse = ", "), ")")
+  }
   if (fit_method == "closed_form" && nuisance_model_formula_str == "0") {
     # ~ 0 + perturbation alone: the closed form of the same quasi-Poisson fit, over all genes at once
     # (see closed_form_state_coefficients). Levels with no pseudobulks here get no column, as in
-    # fit_models, which drops their aliased coefficient.
+    # fit_models, which drops their aliased coefficient. With batch_col, ~ 0 + perturbation + batch
+    # (closed_form_batch_coefficients).
     message("\tclosed-form fit over all ", nrow(cg_pb_cds), " genes")
-    cf <- closed_form_state_coefficients(cg_pb_cds, term = "perturbation", abs_expr_thresh = abs_expr_thresh)
+    cf <- closed_form_state_coefficients(cg_pb_cds, term = "perturbation", abs_expr_thresh = abs_expr_thresh,
+                                         batch_col = batch_col, control_level = control_ids[1])
     gene_ids <- rownames(cf$coefficients)
     pb_coeffs <- list(
       coefficients = cf$coefficients,
@@ -2088,10 +2123,18 @@ compare_gene_expression_within_node <- function(cell_group,
   # UMIs per gene and perturbation from the cells themselves, for genes with no counts in one group
   # (contrast_helper scores those from the count likelihood). Never fatal: without them those genes keep
   # ashr's lfsr from the half-count standard error.
-  raw_umis <- tryCatch(.raw_umis_by_perturbation(ccs, cg_pb_cds), error = function(e) {
+  # With a batch term, only the batches holding both groups (the effect is estimated from those alone); none
+  # shared: no UMIs, so no zero-count scoring and the centring keeps its previous rule (all genes are untested).
+  raw_umis <- tryCatch({
+    if (is.null(batch_parts)) .raw_umis_by_perturbation(ccs, cg_pb_cds)
+    else if (length(batch_parts$shared)) .raw_umis_by_perturbation(ccs, cg_pb_cds[, batch_parts$bt %in% batch_parts$shared])
+    else NULL
+  }, error = function(e) {
     warning(sprintf("%s: raw UMI totals unavailable (%s); zero-count genes keep the half-count lfsr", cell_group, conditionMessage(e)), call. = FALSE)
     NULL
   })
+  if (!is.null(batch_parts) && length(batch_parts$shared) && is.null(raw_umis))
+    stop(sprintf("%s: collection batch term needs the shared batches' UMIs, which are unavailable", cell_group))
 
   message(paste("\tcomputing contrasts for", unique(perturbation_ids)))
   cell_perturbations <- cell_perturbations %>%
@@ -2143,6 +2186,14 @@ compare_gene_expression_within_node <- function(cell_group,
         dplyr::mutate(., id = ids_fill)
       } else {
         .
+      } } %>%
+    # with a batch term: how many batches hold both groups, and each group's UMIs in them (the genes with
+    # none carry no information about the contrast; annotate_empirical_fdr_model marks them untested)
+    { if (is.null(batch_parts)) . else {
+        u <- function(lv) if (is.null(raw_umis)) rep(0, nrow(.)) else
+          as.numeric(raw_umis$counts[match(.$id, rownames(raw_umis$counts)), lv])
+        dplyr::mutate(., n_shared_batches = length(batch_parts$shared),
+                      umi_pert_shared = u(batch_parts$oth), umi_ctrl_shared = u(control_ids[1]))
       } } %>%
     dplyr::left_join(gene_map, by = "id") %>%
     dplyr::group_by(term) %>%
@@ -2750,7 +2801,8 @@ mirror_contrast <- function(res, from, to) {
 #'   result gains the columns `zero_count_z` and `zero_count_expected_umis`, and a gene with no counts in
 #'   exactly one state has its `p_value` (the lfsr) replaced by the one from the count likelihood under the
 #'   prior ashr fitted here (see `zero_count_scores()`). Its effect, standard error and shrunken effect are
-#'   unchanged.
+#'   unchanged. The centring (when `ash.control$mode` gives an interval) then uses only the genes with UMIs
+#'   in both states.
 #'
 #' @return A tibble containing the contrast results, including raw and shrunken log fold changes, standard errors, p-values, and other metrics.
 #'
@@ -2910,8 +2962,24 @@ contrast_helper <- function(state_1,
       median(x)
     }
 
-    effect_mode_range <- effect_est[effect_est > extreme_effect_lower_thresh & effect_est < extreme_effect_upper_thresh]
+    in_window <- effect_est > extreme_effect_lower_thresh & effect_est < extreme_effect_upper_thresh
+    effect_mode_range <- effect_est[in_window]
     coefficient_mode <- numerical_mode(effect_mode_range)
+    # Centre on the genes with UMIs in BOTH groups when the per-state UMIs are given (one state a side):
+    # a gene with no UMIs in one group sits at that group's floor value, and enough of them set the median
+    # of all genes and shift every effect in the cell type. If no gene qualifies, the median of all genes
+    # in the window is kept.
+    if (!is.null(counts) && length(state_1) == 1 && length(state_2) == 1 &&
+        all(c(state_1, state_2) %in% colnames(counts))) {
+      rk <- match(ids, rownames(counts))
+      both <- !is.na(rk) & counts[rk, state_1] > 0 & counts[rk, state_2] > 0
+      both[is.na(both)] <- FALSE
+      if (any(both & in_window)) {
+        coefficient_mode <- numerical_mode(effect_est[both & in_window])
+      } else {
+        message("contrast_helper: no gene has UMIs in both groups; centring on all genes in the window")
+      }
+    }
 
     effect_est <- effect_est - coefficient_mode
     centre_applied <- coefficient_mode

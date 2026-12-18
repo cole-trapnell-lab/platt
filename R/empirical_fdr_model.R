@@ -91,6 +91,7 @@ NULL
                  "gain_no_counts",         # UP call whose PERTURBATION (gaining) arm has ~0 UMI
                  "loss_from_trace",        # DOWN call detected in <MIN_SRC_DET of control cells
                  "too_few_cells",          # thinner arm not powered to see THIS gene (expected < 3)
+                 "no_shared_batch_umis",   # batch-term fit: no UMIs in the batches holding both arms
                  "flat_cell_floor")        # legacy: thinner arm below the per-experiment floor K
 
 # The gates applied unless a caller says otherwise -- three rules.
@@ -99,6 +100,10 @@ NULL
 #   not_replicated   the gene was seen in <min_replicate_embryos distinct embryos in BOTH arms,
 #                    i.e. it was never observed more than once anywhere.
 #   too_few_cells    the thinner arm was not powered to see this gene (see .EFDR_MIN_EXPECTED).
+#   no_shared_batch_umis  only with a collection batch term in the DEG fit (the table carries
+#                    n_shared_batches, umi_pert_shared, umi_ctrl_shared): no batch holds both arms, or
+#                    the gene has no UMIs in those that do, so the fit has no information about it.
+#                    Never fires on a table without those columns. Not applied to the null.
 #
 # The previous policy's other five gates are off by default, each subsumed:
 #   not_detected_anywhere  a gene in >=2 embryos of either arm necessarily has counts somewhere.
@@ -116,7 +121,7 @@ NULL
 # All five remain selectable, so the previous policy is reproducible for back-comparison:
 #   gates = c("too_few_embryos", "not_detected_anywhere", "gain_from_zero", "gain_no_counts",
 #             "loss_from_trace", "flat_cell_floor")
-.EFDR_DEFAULT_GATES <- c("too_few_embryos", "not_replicated", "too_few_cells")
+.EFDR_DEFAULT_GATES <- c("too_few_embryos", "not_replicated", "too_few_cells", "no_shared_batch_umis")
 
 .EFDR_MIN_REP_EMB <- 2L
 
@@ -174,10 +179,29 @@ NULL
 #'   seed `seed + N + 1000 * (r - 1)`, so `n_reps = 1` reproduces the single-split null exactly and
 #'   every further split adds new draws. More splits let the tail table see many divisions of the
 #'   control embryos rather than one.
+#' @param batch_col Optional colData column holding each embryo's collection batch. When given, every
+#'   control split is fitted with the batch term (see `compare_genes_within_state_graph()`), as the real
+#'   contrasts are. `NULL` (default): no batch term.
+#' @param null_draws How the fake knockouts are drawn. "random" (default): `n_reps` random draws of each
+#'   size in `n_perturb_grid` from all control embryos. "collection_matched": `n_draws` draws, each copying
+#'   the collection set of a real knockout chosen at random from `collection_sets`, and taking half the
+#'   control embryos of each of those collections, balanced by `time_col` (a collection-timepoint with one
+#'   control embryo gives it with probability one half). Needs `collection_col` and `collection_sets`.
+#'   Draw `i` (counting draws that came out empty and were redrawn) uses seed `seed + 5000 + i`.
+#' @param collection_col For "collection_matched": colData column naming each embryo's collection
+#'   (default `batch_col`). Separate from `batch_col` so the draws can be matched without a batch term in
+#'   the fit.
+#' @param collection_sets For "collection_matched": a list with one element per real knockout, each the
+#'   collection batches holding that knockout's embryos.
+#' @param time_col For "collection_matched": colData column the half-draws are balanced on (`NULL`: not
+#'   balanced).
+#' @param n_draws For "collection_matched": number of fake knockouts.
 #' @param nperm,cores,max_simultaneous_genes,seed,write_dir,verbose Pass-through / control.
 #' @return A tibble with one row per null gene test: cell_group, log_mean_expression, z,
 #'   zero_count_z (the likelihood-ratio z of a gene with no counts in one group, else NA),
-#'   tested, n_pert_pb, n_pert_cells, n_ctrl_cells, log_ratio, split_rep.
+#'   tested, n_pert_pb, n_pert_cells, n_ctrl_cells, log_ratio, split_rep. With "collection_matched", the
+#'   attribute `null_draws` records each draw (split_rep, the knockout set copied, its collections, the
+#'   embryos drawn, the seed).
 #' @export
 build_empirical_null <- function(cds,
                                  sample_group = "embryo_ID",
@@ -196,13 +220,34 @@ build_empirical_null <- function(cds,
                                  seed = 42L,
                                  max_simultaneous_genes = 2000L,
                                  write_dir = tempfile("efdr_null_"),
-                                 verbose = TRUE) {
+                                 verbose = TRUE,
+                                 batch_col = NULL,
+                                 null_draws = c("random", "collection_matched"),
+                                 collection_col = batch_col,
+                                 collection_sets = NULL,
+                                 time_col = "timepoint",
+                                 n_draws = 70L) {
   stopifnot(methods::is(cds, "cell_data_set"))
+  null_draws <- match.arg(null_draws)
   cd <- SummarizedExperiment::colData(cds)
   cds <- cds[, as.character(cd[[perturbation_col]]) %in% control_ids]
   cd <- SummarizedExperiment::colData(cds)
   embs <- unique(as.character(cd[[sample_group]]))
   n_ctrl <- length(embs)
+  if (!is.null(batch_col) && !batch_col %in% colnames(cd))
+    stop("build_empirical_null: batch_col '", batch_col, "' is not in colData")
+  draws <- NULL
+  if (null_draws == "collection_matched") {
+    if (is.null(collection_col) || !collection_col %in% colnames(cd))
+      stop("build_empirical_null: null_draws = \"collection_matched\" needs collection_col (a colData column)")
+    draws <- .efdr_collection_matched_draws(cd, sample_group = sample_group, batch_col = collection_col,
+                                            time_col = time_col, collection_sets = collection_sets,
+                                            n_draws = n_draws, seed = seed)
+    if (verbose) message(sprintf("[efdr null] %d collection-matched draws; %s-%s embryos each; collections per draw %s",
+                                 nrow(draws), min(lengths(draws$embryos)), max(lengths(draws$embryos)),
+                                 paste(names(table(lengths(draws$collections))), table(lengths(draws$collections)),
+                                       sep = ":", collapse = " ")))
+  }
 
   if (is.null(n_perturb_grid)) n_perturb_grid <- .efdr_default_split_sizes(n_ctrl)
   n_perturb_grid <- n_perturb_grid[n_perturb_grid > 0 & n_perturb_grid < n_ctrl]
@@ -224,11 +269,16 @@ build_empirical_null <- function(cds,
   }
 
   dir.create(write_dir, recursive = TRUE, showWarnings = FALSE)
-  splits <- expand.grid(N = n_perturb_grid, rep = seq_len(max(1L, as.integer(n_reps))))
-  purrr::map_dfr(seq_len(nrow(splits)), function(si) {
+  splits <- if (is.null(draws)) expand.grid(N = n_perturb_grid, rep = seq_len(max(1L, as.integer(n_reps))))
+            else data.frame(N = lengths(draws$embryos), rep = draws$split_rep)
+  out <- purrr::map_dfr(seq_len(nrow(splits)), function(si) {
     N <- splits$N[si]; r <- splits$rep[si]
-    set.seed(seed + N + 1000L * (r - 1L))
-    null_pert <- sample(embs, N)
+    if (is.null(draws)) {
+      set.seed(seed + N + 1000L * (r - 1L))
+      null_pert <- sample(embs, N)
+    } else {
+      null_pert <- draws$embryos[[si]]
+    }
     sub <- cds[keep_genes, ]
     SummarizedExperiment::colData(sub)[[perturbation_col]] <-
       dplyr::if_else(as.character(SummarizedExperiment::colData(sub)[[sample_group]]) %in% null_pert,
@@ -244,7 +294,7 @@ build_empirical_null <- function(cds,
       write_dir = wd, max_simultaneous_genes = max_simultaneous_genes,
       filter_mode = "by_background_count", detection_min_samples = 1,
       background_bottom_frac = 0.25, background_quantile_p = 0.99,
-      background_count_floor = 2, nperm = nperm)
+      background_count_floor = 2, nperm = nperm, batch_col = batch_col)
     # Per-pseudo-group detection for THIS split: pct_emb = ctrl-inj (losing) arm,
     # pct_emb_pert = NULLPERT (gaining) arm. The up-null is conditioned on the
     # gaining-arm detection so the few-cell blip distribution is captured; the
@@ -280,6 +330,48 @@ build_empirical_null <- function(cds,
     nd[, setdiff(names(nd), c("K_ctrl", "K_pert", "n_expr_ctrl", "n_expr_pert", "n_emb_ctrl", "n_emb_pert")),
        drop = FALSE]
   })
+  if (!is.null(draws)) attr(out, "null_draws") <- draws
+  out
+}
+
+# Fake knockouts shaped like the real ones (build_empirical_null, null_draws = "collection_matched"). Each
+# draw copies the collection set of a real knockout chosen at random and takes half the control embryos of
+# each of its collections, per timepoint; a collection-timepoint with one control embryo gives it with
+# probability one half. A draw with no embryos is redrawn. Returns a data.frame with list columns:
+# split_rep, knockout (index into collection_sets), collections, embryos, seed.
+.efdr_collection_matched_draws <- function(cd, sample_group, batch_col, time_col = "timepoint",
+                                           collection_sets, n_draws = 70L, seed = 42L) {
+  if (is.null(collection_sets) || !length(collection_sets))
+    stop("collection-matched null: collection_sets (each real knockout's collection batches) is required")
+  collection_sets <- lapply(collection_sets, function(x) unique(as.character(x[!is.na(x)])))
+  if (any(lengths(collection_sets) == 0)) stop("collection-matched null: a knockout has no collection batch")
+  if (!is.null(time_col) && !time_col %in% colnames(cd))
+    stop("collection-matched null: time_col '", time_col, "' is not in colData")
+  e <- unique(data.frame(e = as.character(cd[[sample_group]]), b = as.character(cd[[batch_col]]),
+                         t = if (is.null(time_col)) "all" else as.character(cd[[time_col]]),
+                         stringsAsFactors = FALSE))
+  if (anyNA(e$b)) stop("collection-matched null: control embryo(s) with no '", batch_col, "'")
+  if (anyDuplicated(e$e)) stop("collection-matched null: a control embryo spans several collections or timepoints")
+  usable <- vapply(collection_sets, function(s) any(s %in% e$b), logical(1))
+  if (!any(usable)) stop("collection-matched null: no knockout shares a collection with the control embryos")
+  res <- list(); tries <- 0L
+  while (length(res) < n_draws) {
+    tries <- tries + 1L
+    if (tries > 100L * n_draws) stop("collection-matched null: too many empty draws")
+    s <- seed + 5000L + tries; set.seed(s)
+    k <- sample(length(collection_sets), 1)
+    bs <- collection_sets[[k]]
+    pick <- unlist(lapply(bs, function(b) {
+      eb <- e[e$b == b, , drop = FALSE]
+      unlist(lapply(split(eb$e, eb$t), function(x)
+        if (length(x) >= 2) sample(x, length(x) %/% 2) else if (stats::runif(1) < 0.5) x else character(0)))
+    }))
+    if (!length(pick)) next
+    res[[length(res) + 1L]] <- list(knockout = k, collections = sort(bs), embryos = sort(pick), seed = s)
+  }
+  data.frame(split_rep = seq_along(res), knockout = vapply(res, function(x) as.integer(x$knockout), 0L),
+             collections = I(lapply(res, `[[`, "collections")), embryos = I(lapply(res, `[[`, "embryos")),
+             seed = vapply(res, function(x) as.numeric(x$seed), 0))
 }
 
 # Effective count backing a within-state contrast: the harmonic combination of the per-arm
@@ -825,7 +917,9 @@ train_efdr_model <- function(null, detection = NULL, taus = .EFDR_TAUS,
 #'   per-cell-type arm cell count, not a single global sampling ratio).
 #' @param gates Character vector of the uncallability gates to APPLY, from
 #'   `.EFDR_GATES`. Defaults to `.EFDR_DEFAULT_GATES` = `too_few_embryos`,
-#'   `not_replicated`, `too_few_cells`. The previous policy's other five gates
+#'   `not_replicated`, `too_few_cells`, `no_shared_batch_umis` (the last fires only on a table from a fit
+#'   with a collection batch term, which carries `n_shared_batches`, `umi_pert_shared` and
+#'   `umi_ctrl_shared`). The previous policy's other five gates
 #'   (`not_detected_anywhere`, `gain_from_zero`, `gain_no_counts`,
 #'   `loss_from_trace`, and `flat_cell_floor`, the retired per-experiment cell
 #'   floor K) are off by default because each is subsumed; pass them explicitly
@@ -1054,6 +1148,16 @@ annotate_empirical_fdr_model <- function(model, deg_tbl, log_ratio = NULL, detec
   underpowered_gate <- gh$hits$too_few_cells
   if (on("too_few_cells")) out$empirical_p[underpowered_gate] <- 1
   if (on("too_few_cells")) out$gate_reason <- note_gate(out$gate_reason, underpowered_gate, "too_few_cells")
+  # no_shared_batch_umis: with a collection batch term the effect is estimated within the batches holding
+  # both arms; a gene with no UMIs there (or every gene, when no batch holds both) carried no information
+  # into the fit, which gave it the fit without the batch term. Only a batch-term fit fills these columns
+  # (a table from a fit without one may carry them empty, NA, and is never gated here).
+  no_shared_gate <- rep(FALSE, nrow(out))
+  if (all(c("n_shared_batches", "umi_pert_shared", "umi_ctrl_shared") %in% names(out)))
+    no_shared_gate <- !is.na(out$n_shared_batches) &
+      (out$n_shared_batches == 0 | (out$umi_pert_shared + out$umi_ctrl_shared) %in% 0)
+  if (on("no_shared_batch_umis")) out$empirical_p[no_shared_gate] <- 1
+  if (on("no_shared_batch_umis")) out$gate_reason <- note_gate(out$gate_reason, no_shared_gate, "no_shared_batch_umis")
 
   # flat_cell_floor: the RETIRED per-experiment cell floor, off by default. Kept so the previous
   # policy is reproducible via `gates` for back-comparison. K is located from the p75 of control
@@ -1112,6 +1216,7 @@ annotate_empirical_fdr_model <- function(model, deg_tbl, log_ratio = NULL, detec
     n_gate_low_ctrl_det   = sum(low_src_det_gate, na.rm = TRUE),
     n_gate_too_few_cells  = sum(underpowered_gate, na.rm = TRUE),
     n_gate_not_replicated = sum(not_replicated_gate, na.rm = TRUE),
+    n_gate_no_shared_batch = sum(no_shared_gate, na.rm = TRUE),
     n_tail_by_embryos     = as.integer(n_by_embryos),
     n_tail_zero_count     = as.integer(n_zero_count_tail),
     stringsAsFactors = FALSE)
