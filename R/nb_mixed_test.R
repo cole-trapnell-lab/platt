@@ -23,6 +23,8 @@
 # candidate is an outlier (one-sided tail p < 0.01 / embryos in that group, or every other embryo has no UMIs) takes the
 # larger p-value obtained without that embryo.
 #
+# nb_mixed_batch_test() (end of this file) adds a collection batch term.
+#
 # Self-contained (base R + Matrix + ashr) so pipelines can sys.source() this file without installing this branch of
 # platt. Ported unchanged in arithmetic from the 2026-12-07 evaluation code.
 # Requires at least 2 embryos in each group.
@@ -229,6 +231,182 @@ nb_mixed_test <- function(counts, size_factors, embryo, perturbed) {
     fit <- .nbm_fit(Y[g, , drop = FALSE], as.numeric(size_factors), e, unname(armE))
     out[g, names(fit)] <- fit
     out$status[g] <- "tested"
+  }
+  attr(out, "groups") <- groups
+  out
+}
+
+# ---- nb_mixed with a collection batch term ------------------------------------------------------------------------
+#
+# Model: embryo mean m_j = mu_group * gamma_batch * eta_j, i.e. each collection batch scales both groups by its own
+# factor. Same moments, shrinkage, weights, effective-count test and outlier-embryo check as nb_mixed; three changes:
+#  1. Dispersions (phi_c, phi_e) use every embryo, but deviations are taken around the mean of the embryo's own group
+#     AND batch, so differences between batches no longer count as embryo-to-embryo variance.
+#  2. Only batches holding both groups say anything about the perturbation. In each, the smaller group is compared with
+#     that batch's own pooled mean; batches are combined with the efficient (score) weights a_b = mu_b * W_b (mu_b the
+#     batch's pooled mean, W_b the smaller group's summed embryo weights). Batches with controls only inform the
+#     dispersions and their trends.
+#  3. Fold change = sum_b h_b * perturbed_b / sum_b h_b * control_b, with h_b = mu_b * W_pert W_ctrl / (W_pert + W_ctrl).
+# With a single batch every formula reduces to nb_mixed (tests/testthat/test-nb-mixed-test.R checks this).
+# Ported unchanged in arithmetic from the 2026-12-16 evaluation code (nb_mixed_batch.R).
+
+.nbm_fit_batch <- function(Y, s, e, armE, batE) {
+  # Y, s, e, armE as .nbm_fit; batE: collection batch, one per level(e). At least one batch holds both groups.
+  A <- Matrix::sparseMatrix(i = seq_along(e), j = as.integer(e), x = 1, dims = c(length(e), nlevels(e)))
+  n <- as.numeric(Matrix::colSums(A)); S1 <- as.numeric(Matrix::crossprod(A, 1 / s))
+  X <- Y %*% Matrix::Diagonal(x = 1 / s); X2 <- X; X2@x <- X2@x^2
+  P <- as.matrix(X %*% A); Q <- as.matrix(X2 %*% A)
+  shot_own <- sweep(as.matrix((Y %*% Matrix::Diagonal(x = 1 / s^2)) %*% A), 2, n^2, "/")
+  G <- nrow(P); J <- ncol(P); xb <- sweep(P, 2, n, "/")
+  lb <- droplevels(cut(rank(s, ties.method = "first") / length(s), seq(0, 1, length.out = 51), include.lowest = TRUE))
+  Bm <- Matrix::sparseMatrix(i = seq_along(s), j = as.integer(lb), x = 1, dims = c(length(s), nlevels(lb)))
+  sbin <- as.numeric(tapply(s, lb, mean)); NJB <- as.matrix(Matrix::crossprod(Bm, A))
+  cell_of_x <- rep(seq_len(ncol(Y)), diff(Y@p))
+  # --- dispersions: deviations around group x batch means
+  key <- paste(ifelse(armE, "p", "c"), batE); ks <- unique(key); cells_ <- lapply(ks, function(k) which(key == k)); aj <- match(key, ks); Ja <- lengths(cells_)
+  by_cell <- function(f) matrix(vapply(cells_, f, numeric(G)), nrow = G)
+  Na <- vapply(cells_, function(ix) sum(n[ix]), 0)
+  mu_a <- by_cell(function(ix) rowSums(P[, ix, drop = FALSE]) / sum(n[ix]))
+  M2_a <- matrix(vapply(seq_along(cells_), function(k) pmax(mu_a[, k]^2 - mu_a[, k] * sum(S1[cells_[[k]]]) / Na[k]^2, 0), numeric(G)), nrow = G)
+  MUj <- mu_a[, aj, drop = FALSE]; M2j <- M2_a[, aj, drop = FALSE]
+  xbar <- by_cell(function(ix) rowMeans(xb[, ix, drop = FALSE]))
+  numc_j <- Q - sweep(P^2, 2, n, "/") - sweep(xb, 2, (n - 1) / n * S1, "*"); cj <- which(n >= 2)
+  ej <- which(Ja[aj] >= 2)
+  pe <- rep(0, G); pc <- rep(0, G)
+  for (it in 1:25) {
+    pep <- pmax(pe, 0); pep[!is.finite(pep)] <- 0
+    denc_j <- sweep(M2j, 2, n - 1, "*") * (1 + pep)
+    pc <- rowSums(numc_j[, cj, drop = FALSE]) / rowSums(denc_j[, cj, drop = FALSE])
+    pcp <- pmax(pc, 0); pcp[!is.finite(pcp)] <- 0
+    nume_j <- sweep((xb - xbar[, aj, drop = FALSE])^2, 2, 1 - 1 / Ja[aj], "/") - shot_own - pcp * sweep(M2j, 2, n, "/")
+    dene_j <- MUj^2 * (1 + outer(pcp, 1 / n))
+    new <- rowSums(nume_j[, ej, drop = FALSE]) / rowSums(dene_j[, ej, drop = FALSE])
+    done <- isTRUE(all.equal(new, pe, tolerance = 1e-6)); pe <- new; if (done) break
+  }
+  jc <- .nbm_jack(numc_j[, cj, drop = FALSE], denc_j[, cj, drop = FALSE])
+  mu0 <- rowSums(P) / sum(n); lmu <- log(mu0)
+  trc <- .nbm_trend_fit(rowSums(numc_j[, cj, drop = FALSE]), rowSums(denc_j[, cj, drop = FALSE]), lmu, numj = numc_j[, cj, drop = FALSE], denj = denc_j[, cj, drop = FALSE])
+  tre <- .nbm_trend_fit(rowSums(nume_j[, ej, drop = FALSE]), rowSums(dene_j[, ej, drop = FALSE]), lmu, numj = nume_j[, ej, drop = FALSE], denj = dene_j[, ej, drop = FALSE])
+  shot_j <- sweep(MUj, 2, S1 / n^2, "*"); tw <- tre; fc_ash <- .nbm_shrink_ash(jc$est, jc$se, trc)
+  nume_w <- nume_j + sweep(M2j, 2, n, "/") * (pcp - fc_ash); dene_w <- MUj^2 * (1 + outer(fc_ash, 1 / n))
+  for (it in 1:4) {
+    Vj0 <- shot_j + sweep(M2j, 2, n, "/") * fc_ash * (1 + tw) + tw * M2j
+    Om_e <- (M2j / Vj0)^2; Om_e[!is.finite(Om_e)] <- 0
+    numw <- Om_e[, ej, drop = FALSE] * nume_w[, ej, drop = FALSE]; denw <- Om_e[, ej, drop = FALSE] * dene_w[, ej, drop = FALSE]
+    tw <- .nbm_trend_fit(rowSums(numw), rowSums(denw), lmu, numj = numw, denj = denw)
+  }
+  jew <- .nbm_jack(numw, denw)
+  fc <- fc_ash; fe <- .nbm_shrink_ash(jew$est, jew$se, tw)
+  # --- test: batches holding both groups
+  sb <- intersect(unique(batE[armE]), unique(batE[!armE])); inS <- batE %in% sb; nb <- length(sb)
+  thin_p <- sum(n[inS & armE]) <= sum(n[inS & !armE])                          # is the perturbed group the smaller one?
+  isthin <- if (thin_p) armE else !armE
+  tb <- lapply(sb, function(b) which(batE == b & isthin)); kb <- lapply(sb, function(b) which(batE == b & !isthin))
+  bi <- match(batE, sb)                                                         # NA for control-only batches
+  muB <- matrix(vapply(seq_len(nb), function(b) { ix <- which(bi %in% b); rowSums(P[, ix, drop = FALSE]) / sum(n[ix]) }, numeric(G)), nrow = G)
+  MU <- matrix(0, G, J); MU[, inS] <- muB[, bi[inS], drop = FALSE]
+  cg <- fc * mu0; F1 <- 1 / (1 + outer(cg, sbin)); Om <- (F1 * rep(sbin, each = G)) %*% NJB
+  S2s <- (F1^2 * rep(sbin, each = G)) %*% NJB; S2 <- (F1^2 * rep(sbin^2, each = G)) %*% NJB
+  Yw <- Y; Yw@x <- Yw@x / (1 + cg[Y@i + 1L] * s[cell_of_x]); Yw <- as.matrix(Yw %*% A)
+  xt <- Yw / Om
+  Vj2 <- (MU * S2s + fc * (1 + fe) * MU^2 * S2) / Om^2 + fe * MU^2
+  w2 <- 1 / Vj2; w2[!is.finite(w2)] <- 0; w2[, !inS] <- 0                       # a batch with no UMIs for a gene carries no weight
+  wx2 <- w2 * xt; vsh <- w2^2 * MU * S2s / Om^2
+  rs <- function(Z, ix) rowSums(Z[, ix, drop = FALSE])
+  sums <- function(w, wx, v) {
+    z <- function(Z, L) matrix(vapply(L, function(ix) rs(Z, ix), numeric(G)), nrow = G)
+    list(Wt = z(w, tb), Wk = z(w, kb), Xt = z(wx, tb), Xk = z(wx, kb), Vt = z(v, tb)) }
+  d0 <- function(a, b) { r <- a / b; r[!is.finite(r)] <- 0; r }
+  score <- function(S) {
+    # effective count Te of the smaller group, its expectation M under the batches' pooled means, variance Vc of the difference
+    use <- S$Wt > 0 & S$Wk > 0; a <- muB * S$Wt * use
+    pm <- d0(S$Xt + S$Xk, S$Wt + S$Wk); vshot <- d0(S$Vt, S$Wt^2)
+    cc <- rowSums(a * muB) / rowSums(a^2 * vshot); K <- a * cc; lam <- d0(S$Wt, S$Wt + S$Wk)
+    Te <- rowSums(K * d0(S$Xt, S$Wt)); M <- rowSums(K * pm); Vc <- rowSums(K^2 * (1 - lam) * d0(1, S$Wt))
+    list(Te = Te, M = M, Vc = Vc, K = K, pm = pm, info = rowSums(use) > 0, p = .nbm_nb2_mid(Te, M, Vc)) }
+  S0 <- sums(w2, wx2, vsh); f0 <- score(S0); p3 <- f0$p
+  h <- muB * d0(S0$Wt * S0$Wk, S0$Wt + S0$Wk); rt <- rowSums(h * d0(S0$Xt, S0$Wt)); rk <- rowSums(h * d0(S0$Xk, S0$Wk))
+  lfc <- if (thin_p) log2(rt / rk) else log2(rk / rt)
+  # --- outlier embryo check, as nb_mixed: candidate = smaller group's embryo pushing hardest toward the effect, larger group's pushing hardest
+  # against it; each judged against the rest of its own group in its own batch (if it is alone there, against its batch's pooled mean
+  # without it times its group's ratio to the pooled means in the other batches; with neither, not flagged)
+  it_ <- unlist(tb); ith <- unlist(kb); nt <- match(seq_len(J), unlist(tb)); sg <- sign(f0$Te - f0$M); sg[!is.finite(sg) | sg == 0] <- 1   # undefined for genes with no UMIs in the shared batches
+  KW <- function(ix, S, W) { m <- d0(f0$K, W)[, bi[ix], drop = FALSE]; m }                        # influence of an embryo on the statistic
+  mt <- d0(S0$Xt, S0$Wt)[, bi[it_], drop = FALSE]; pk <- f0$pm[, bi[ith], drop = FALSE]
+  jt <- it_[max.col(sg * KW(it_, S0, S0$Wt) * w2[, it_, drop = FALSE] * (xt[, it_, drop = FALSE] - mt), ties.method = "first")]
+  jk <- ith[max.col(-sg * KW(ith, S0, S0$Wt + S0$Wk) * w2[, ith, drop = FALSE] * (xt[, ith, drop = FALSE] - pk), ties.method = "first")]
+  check <- function(jj, own, nown, up) {
+    ix <- cbind(seq_len(G), jj); b <- bi[jj]; ib <- cbind(seq_len(G), b)
+    w1 <- w2; wx1 <- wx2; v1 <- vsh; w1[ix] <- 0; wx1[ix] <- 0; v1[ix] <- 0; S1_ <- sums(w1, wx1, v1); f1 <- score(S1_)
+    Wo <- if (own == "t") S1_$Wt else S1_$Wk; Xo <- if (own == "t") S1_$Xt else S1_$Xk
+    pool <- d0(S1_$Xt + S1_$Xk, S1_$Wt + S1_$Wk); Wp <- S1_$Wt + S1_$Wk
+    ref <- d0(Xo, Wo)[ib]; vl <- 1 / Wo[ib]
+    oth <- S1_$Wt > 0 & S1_$Wk > 0; oth[ib] <- FALSE; ho <- muB * d0(S1_$Wt * S1_$Wk, Wp) * oth
+    ratio <- rowSums(ho * d0(Xo, Wo)) / rowSums(ho * pool); alone <- !(Wo[ib] > 0) | is.na(Wo[ib])   # NA when no dispersion can be estimated (a handful of genes and cells)
+    ref[alone] <- (pool[ib] * ratio)[alone]; vl[alone] <- (1 / Wp[ib])[alone]
+    zero <- !alone & !(ref > 0); zero[is.na(zero)] <- FALSE; ref[zero] <- pool[ib][zero]; vl[zero] <- (1 / Wp[ib])[zero]       # rest of its group has no UMIs: the batch's pooled mean, as nb_mixed
+    can <- is.finite(ref) & is.finite(vl)
+    tailp <- suppressWarnings({ Kj <- Om[ix]^2 / S2s[ix]; Tj <- Kj * xt[ix]; Mj <- Kj * ref
+      Vt <- Kj^2 * ((ref * S2s[ix] + fc * (1 + fe) * ref^2 * S2[ix]) / Om[ix]^2 + fe * ref^2 + vl)
+      r <- Mj^2 / (Vt - Mj); pr <- r / (r + Mj)
+      ifelse(up, ifelse(Tj <= 0, 1, stats::pbeta(1 - pr, Tj, r)), stats::pbeta(pr, r, Tj + 1)) })
+    tailp[!is.finite(tailp)] <- 1
+    fl <- can & ((tailp < 0.01 / pmax(nown, 1)) | (!alone & pool[ib] <= 0 & xt[ix] > 0)); fl[is.na(fl)] <- FALSE
+    p1 <- f1$p; p1[!f1$info] <- 1                                                                  # nothing left to compare without it
+    list(flag = fl, p = p1) }
+  n_pos <- function(ix) rowSums(w2[, ix, drop = FALSE] > 0)
+  ct_ <- check(jt, "t", n_pos(it_), sg > 0); ck_ <- check(jk, "k", n_pos(ith), sg < 0)
+  p3f <- p3; p3f[ct_$flag] <- pmax(p3f, ct_$p)[ct_$flag]; p3f[ck_$flag] <- pmax(p3f, ck_$p)[ck_$flag]
+  p3f[!f0$info] <- NA; p3[!f0$info] <- NA; lfc[!f0$info] <- NA
+  data.frame(log2fc = lfc, p_value = p3f, p_value_unflagged = p3, outlier_flag = as.integer(ct_$flag) + 2L * as.integer(ck_$flag),
+             phi_cell = fc, phi_embryo = fe, stringsAsFactors = FALSE)
+}
+
+#' Negative binomial mixed model test with a collection batch term (nb_mixed_batch) for one cell type
+#'
+#' As [nb_mixed_test()], with each embryo's collection batch. Each batch scales both groups by its own factor; only
+#' batches holding both perturbed and control embryos are used to test the perturbation, and every embryo informs the
+#' dispersions. See the header of R/nb_mixed_test.R. With one batch the result equals [nb_mixed_test()].
+#'
+#' Experimental: not used by the pipeline's default DEG test.
+#'
+#' @inheritParams nb_mixed_test
+#' @param batch collection batch of each cell; constant within an embryo.
+#' @return A data.frame with one row per gene of `counts`: id, log2fc, p_value, p_value_unflagged, outlier_flag,
+#'   phi_cell, phi_embryo (as [nb_mixed_test()]), umi_ctrl, umi_perturbed (all batches), and status: "tested",
+#'   "no UMIs", "no shared batch UMIs" (no UMIs in any batch holding both groups) or "fewer than 2 embryos of a group
+#'   in shared batches" (then every gene). BH adjustment is left to the caller (within cell type). Attribute `groups`
+#'   gives embryos and cells per group in the shared batches, and the number of shared batches.
+#' @keywords internal
+nb_mixed_batch_test <- function(counts, size_factors, embryo, perturbed, batch) {
+  Y <- methods::as(methods::as(methods::as(counts, "CsparseMatrix"), "generalMatrix"), "dMatrix")
+  perturbed <- as.logical(perturbed); batch <- as.character(batch)
+  stopifnot(methods::is(Y, "dgCMatrix"), ncol(Y) == length(size_factors), ncol(Y) == length(embryo),
+            ncol(Y) == length(perturbed), ncol(Y) == length(batch),
+            all(is.finite(size_factors) & size_factors > 0), !anyNA(perturbed), !anyNA(batch))
+  ids <- rownames(Y); if (is.null(ids)) ids <- as.character(seq_len(nrow(Y)))
+  e <- factor(embryo)
+  one <- function(v) { if (length(unique(v)) != 1) stop("an embryo spans two groups or batches"); v[1] }
+  armE <- unname(vapply(split(perturbed, e), one, logical(1))); batE <- unname(vapply(split(batch, e), one, ""))
+  sb <- intersect(unique(batE[armE]), unique(batE[!armE])); inS <- batE %in% sb
+  inS_cell <- batch %in% sb
+  groups <- data.frame(group = c("control", "perturbed"), embryos = c(sum(inS & !armE), sum(inS & armE)),
+                       cells = c(sum(inS_cell & !perturbed), sum(inS_cell & perturbed)), shared_batches = length(sb))
+  out <- data.frame(id = ids, log2fc = NA_real_, p_value = NA_real_, p_value_unflagged = NA_real_,
+                    outlier_flag = NA_integer_, phi_cell = NA_real_, phi_embryo = NA_real_,
+                    umi_ctrl = as.numeric(Matrix::rowSums(Y[, !perturbed, drop = FALSE])),
+                    umi_perturbed = as.numeric(Matrix::rowSums(Y[, perturbed, drop = FALSE])),
+                    status = "no UMIs", stringsAsFactors = FALSE)
+  if (!length(sb) || sum(inS & armE) < 2 || sum(inS & !armE) < 2) {
+    out$status <- "fewer than 2 embryos of a group in shared batches"
+    attr(out, "groups") <- groups
+    return(out)
+  }
+  g <- which(Matrix::rowSums(Y) > 0)
+  if (length(g)) {
+    fit <- .nbm_fit_batch(Y[g, , drop = FALSE], as.numeric(size_factors), e, armE, batE)
+    out[g, names(fit)] <- fit
+    out$status[g] <- ifelse(is.na(fit$p_value), "no shared batch UMIs", "tested")
   }
   attr(out, "groups") <- groups
   out

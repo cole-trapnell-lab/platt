@@ -1,3 +1,20 @@
+# platt 0.3.1
+
+Experimental within-cell-type DEG tests. Nothing in the default DEG path calls
+them; McClintock runs them only when asked (`params.platt.experimental_tests`).
+Each returns a p-value per gene for one perturbation in one cell type; BH within
+the cell type is left to the caller.
+
+* `nb_mixed_test()`: negative binomial mixed model on the cell type's cells
+  (cell-level overdispersion within an embryo-level random effect, fit by
+  moments; an outlier-embryo check).
+* `nb_mixed_batch_test()`: the same with a collection batch term. Only batches
+  holding both perturbed and control embryos test the perturbation; every embryo
+  informs the dispersions. With one batch it equals `nb_mixed_test()`.
+* `edger_test()`: edgeR quasi-likelihood test (`glmQLFit(robust = TRUE,
+  legacy = FALSE)`) on embryo pseudobulks, design `~ perturbed` or
+  `~ batch + perturbed`. edgeR moves to Suggests.
+
 # platt 0.3.0
 
 Changes to the knockout-vs-control DEG test (`compare_genes_within_state_graph()`,

@@ -79,3 +79,63 @@ test_that("a change carried by one perturbed embryo is flagged and its p-value r
   expect_gt(d$outlier_flag[g], 0L)
   expect_gt(d$p_value[g], d$p_value_unflagged[g])
 })
+
+# ---- nb_mixed_batch_test()
+
+sim_nb_batch <- function(seed, G, batch, pert, cells, sdb, lfc, phi_c = 0.3, phi_e = 0.05) {
+  # NB cells (phi_c), gamma embryo effects (phi_e), per-gene batch factors with log-sd sdb; batch and pert per embryo
+  set.seed(seed)
+  J <- length(batch); n <- stats::rpois(J, cells) + 2; e <- rep(seq_len(J), n); s <- stats::rgamma(sum(n), 8, 8)
+  mu <- exp(stats::rnorm(G, -2.5, 1.6)); ub <- unique(batch); Gb <- matrix(exp(stats::rnorm(G * length(ub), 0, sdb)), G)
+  M <- mu * Gb[, match(batch, ub)] * matrix(stats::rgamma(G * J, 1 / phi_e, 1 / phi_e), G) * exp(outer(lfc, as.numeric(pert)) * log(2))
+  Y <- matrix(stats::rnbinom(G * sum(n), mu = M[, e] * rep(s, each = G), size = 1 / phi_c), G)
+  rownames(Y) <- paste0("g", seq_len(G))
+  list(Y = methods::as(Y, "CsparseMatrix"), s = s, emb = paste0("E", e), pert = pert[e], batch = batch[e])
+}
+
+test_that("with one collection batch, nb_mixed_batch_test equals nb_mixed_test", {
+  for (cfg in list(c(8, 30), c(30, 8), c(2, 12))) {
+    x <- sim_nb_batch(1, 1500, rep("a", sum(cfg)), rep(c(TRUE, FALSE), cfg), 12, 0, c(rep(1, 100), rep(0, 1400)))
+    a <- nb_mixed_test(x$Y, x$s, x$emb, x$pert)
+    b <- nb_mixed_batch_test(x$Y, x$s, x$emb, x$pert, x$batch)
+    expect_identical(b$id, a$id)
+    expect_identical(b$status, a$status)
+    k <- a$status == "tested"
+    for (v in c("p_value", "p_value_unflagged", "log2fc", "phi_cell", "phi_embryo"))
+      expect_equal(b[[v]][k], a[[v]][k], tolerance = 1e-8, info = paste(v, paste(cfg, collapse = " vs ")))
+    expect_identical(b$outlier_flag[k], a$outlier_flag[k])
+    expect_identical(b$umi_ctrl, a$umi_ctrl)
+  }
+})
+
+test_that("nb_mixed_batch_test uses only batches holding both groups to test, and says why a gene is untested", {
+  # perturbed embryos in batches a and b; controls in a, b and five control-only batches
+  b_emb <- c(rep("a", 4), rep("b", 4), rep("a", 6), rep("b", 3), rep(letters[3:7], each = 6))
+  p_emb <- c(rep(TRUE, 8), rep(FALSE, length(b_emb) - 8))
+  x <- sim_nb_batch(2, 600, b_emb, p_emb, 15, 0.5, c(rep(2, 40), rep(0, 560)))
+  d <- nb_mixed_batch_test(x$Y, x$s, x$emb, x$pert, x$batch)
+  expect_equal(nrow(d), nrow(x$Y))
+  g <- attr(d, "groups")
+  expect_equal(g$embryos, c(9, 8)); expect_equal(g$shared_batches, c(2, 2))
+  k <- d$status == "tested"
+  expect_true(all(d$p_value[k] >= 0 & d$p_value[k] <= 1))
+  expect_true(all(d$p_value[k] >= d$p_value_unflagged[k]))
+  expect_lt(stats::median(d$p_value[1:40], na.rm = TRUE), stats::median(d$p_value[41:600], na.rm = TRUE))
+  # a gene whose UMIs all sit in control-only batches is not tested
+  sh <- x$batch %in% c("a", "b")
+  x$Y[7, sh] <- 0; x$Y[7, which(!sh)[1:3]] <- 5; x$Y <- Matrix::drop0(x$Y)
+  d2 <- nb_mixed_batch_test(x$Y, x$s, x$emb, x$pert, x$batch)
+  expect_identical(d2$status[7], "no shared batch UMIs")
+  expect_true(is.na(d2$p_value[7]) && is.na(d2$log2fc[7]))
+})
+
+test_that("nb_mixed_batch_test needs 2 embryos per group in shared batches and one batch per embryo", {
+  # the perturbed embryos' batch holds a single control embryo
+  b_emb <- c(rep("a", 4), "a", rep("b", 6)); p_emb <- c(rep(TRUE, 4), rep(FALSE, 7))
+  x <- sim_nb_batch(3, 200, b_emb, p_emb, 10, 0.3, rep(0, 200))
+  d <- nb_mixed_batch_test(x$Y, x$s, x$emb, x$pert, x$batch)
+  expect_true(all(d$status == "fewer than 2 embryos of a group in shared batches"))
+  expect_true(all(is.na(d$p_value)))
+  bad <- x$batch; bad[1] <- "z"
+  expect_error(nb_mixed_batch_test(x$Y, x$s, x$emb, x$pert, bad), "spans two groups or batches")
+})
