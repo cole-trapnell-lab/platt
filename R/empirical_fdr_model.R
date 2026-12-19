@@ -153,6 +153,16 @@ NULL
 # as large. A direction needs `.EFDR_MIN_ZERO_COUNT_NULL` such null genes at a knot for the knot to be used.
 .EFDR_MIN_ZERO_COUNT_NULL <- 200L
 
+# --- Tail curve below the tables' floor ---
+# A table reads tail p off quantiles up to 0.999, so every |z| past its top quantile got p = 0.001, and BH
+# over a cell type's genes then needs p far below that for a single call. Each embryo-matched table is
+# continued past its top quantile by a generalised Pareto tail: p = 0.1 * S(|z|), S the GPD survival
+# function above the 0.9 quantile u of a window widened until it holds `.EFDR_CURVE_MIN_N` null draws, with
+# scale from that window's mean excess and the shape xi pooled per direction over the whole null (held in
+# [0, 0.9], so the tail never ends at a finite |z|). Everything at or above the table's floor is unchanged.
+.EFDR_CURVE_TAU_U <- 0.9
+.EFDR_CURVE_MIN_N <- 3000L
+
 #' Build a control-split empirical null for the DEG artifact.
 #'
 #' Relabels control samples as a pseudo-perturbation at several split sizes, runs
@@ -697,8 +707,10 @@ efdr_support_from_coldata <- function(coldata,
 #' `dn` = the gene is lower in that thin arm (z<0), `up` = higher.
 #'
 #' @param null Output of [build_empirical_null()] (gene_short_name, cell_group,
-#'   log_mean_expression, z, n_pert_cells). When it has `tested`, every table is trained on the
-#'   tested genes only (those no applied gate stops), the genes a real contrast is scored on.
+#'   log_mean_expression, z, n_pert_cells). When it has `tested`, every tail table is trained on the
+#'   tested genes only (those no applied gate stops), and when it has `zero_count_z`, only on genes with
+#'   counts in both groups: the genes a real contrast reads the tables for. Genes with no counts in one
+#'   group are scored against the zero-count null instead (see Value).
 #' @param detection Unused (kept for back-compat with callers).
 #' @param taus Quantile levels (tail-concentrated) the surface is evaluated at.
 #' @param egrid,lcgrid Expression and log10(thin-arm cells + 1) grids evaluated on.
@@ -710,26 +722,32 @@ efdr_support_from_coldata <- function(coldata,
 #'   cell type (`n_pert_pb`); a knot with fewer than `.EFDR_MIN_KNOT_ROWS` such genes, or without both
 #'   directions, gets none. A contrast reads the table of the nearest knot to the embryos in its
 #'   thinner group (see [annotate_empirical_fdr_model()]). Needs `n_pert_pb` in `null`.
+#' @param tail_curve Continue each embryo-matched table below its 0.001 floor with a generalised Pareto
+#'   tail (see `.EFDR_CURVE_TAU_U`); stored as `curve` on each knot's model.
 #' @return An `efdr_model`: per-direction 2-D tail surfaces on (egrid x lcgrid) pooled over every
 #'   split (`surf`), plus, when the null carries what they need, `by_embryos` (`knots` and one
-#'   model per knot) and `zero_count_null` (the tested null genes with no counts in one group:
-#'   `z` = their likelihood-ratio z, `thin_empty` = whether the empty group is the thinner one by
-#'   cells, `n_pert_pb`).
+#'   model per knot, each with its tail `curve`) and `zero_count_null` (the tested null genes with no
+#'   counts in one group: `z` = their likelihood-ratio z, `thin_empty` = whether the empty group is the
+#'   thinner one by cells, `n_pert_pb`).
 #' @export
 train_efdr_model <- function(null, detection = NULL, taus = .EFDR_TAUS,
                              egrid = .EFDR_EGRID, lcgrid = .EFDR_LCGRID,
                              we = 0.75, wc = 0.4, min_n = 40L, max_we = 2.5,
-                             by_embryos = TRUE) {
+                             by_embryos = TRUE, tail_curve = TRUE) {
   # A gene an applied gate stops (`tested` FALSE) is never scored in a real contrast, so it must not shape the
   # tail tables a real contrast is read against; gated genes carry far heavier |z| tails than tested ones.
   # A null without `tested` (built before the gates were recorded on it) trains on every row, as before.
   tested <- if ("tested" %in% names(null)) null$tested %in% TRUE else rep(TRUE, nrow(null))
-  nt <- null[tested, , drop = FALSE]
+  # A gene with no counts in one group is priced by the zero-count null (below), not by these tables, so it
+  # is left out of them too. A null without `zero_count_z` keeps every row, as before.
+  zero <- if ("zero_count_z" %in% names(null)) is.finite(null$zero_count_z) else rep(FALSE, nrow(null))
+  nt <- null[tested & !zero, , drop = FALSE]
   model <- .efdr_train_surface(nt, taus = taus, egrid = egrid, lcgrid = lcgrid,
                                we = we, wc = wc, min_n = min_n, max_we = max_we)
   if (by_embryos && "n_pert_pb" %in% names(null)) {
     zt <- nt[is.finite(nt$z), , drop = FALSE]              # the rows the tail tables are trained on
     np <- zt$n_pert_pb
+    xi <- if (tail_curve) .efdr_curve_shape(nt) else NULL   # tail shape, pooled over the whole null
     knots <- list()
     for (k in .EFDR_EMBRYO_KNOTS) {
       sub <- zt[!is.na(np) & np >= k / .EFDR_EMBRYO_BAND & np <= k * .EFDR_EMBRYO_BAND, , drop = FALSE]
@@ -737,6 +755,7 @@ train_efdr_model <- function(null, detection = NULL, taus = .EFDR_TAUS,
       m <- .efdr_train_surface(sub, taus = taus, egrid = egrid, lcgrid = lcgrid,
                                we = we, wc = wc, min_n = min_n, max_we = max_we)
       if (is.null(m$surf$dn) || is.null(m$surf$up)) next
+      if (tail_curve) m$curve <- .efdr_curve_windows(m, sub, xi, we = we, wc = wc, max_we = max_we)
       knots[[as.character(k)]] <- m
     }
     if (length(knots)) model$by_embryos <- list(knots = as.numeric(names(knots)), models = unname(knots))
@@ -803,16 +822,101 @@ train_efdr_model <- function(null, detection = NULL, taus = .EFDR_TAUS,
             class = "efdr_model")
 }
 
+# Null rows as the tail tables see them: direction, |z| and log10(thin-arm cells + 1).
+.efdr_null_dir <- function(null) {
+  ok <- is.finite(null$log_mean_expression) & is.finite(null$z) & is.finite(null$n_pert_cells) & null$n_pert_cells > 0
+  data.frame(e = null$log_mean_expression[ok], dir = ifelse(null$z[ok] < 0, "dn", "up"),
+             a = abs(null$z[ok]), lc = log10(null$n_pert_cells[ok] + 1))
+}
+
+# Maximum-likelihood generalised Pareto fit (threshold 0) to positive excesses `x`; returns the shape.
+# The negative log-likelihood, start values (scale = mean(x), shape = 0) and optimiser (BFGS) are those of
+# evd::fpot, which the evaluation used.
+.efdr_gpd_shape <- function(x) {
+  eps <- .Machine$double.eps^0.3
+  nll <- function(par) {
+    sc <- par[1]; sh <- par[2]
+    if (sc <= 0) return(1e6)
+    y <- x / sc
+    if (abs(sh) <= eps) return(-sum(log(1 / sc) - y))
+    w <- 1 + sh * y
+    if (any(w <= 0)) return(1e6)
+    -sum(log(1 / sc) - (1 / sh + 1) * log(w))
+  }
+  stats::optim(c(mean(x), 0), nll, method = "BFGS")$par[2]
+}
+
+# Tail shape xi per direction, pooled over the null: non-overlapping blocks (expression 0.5 wide x log10
+# cells 0.3 wide) with at least `min_block` draws; each block's excesses over its own 0.9 quantile divided by
+# their mean, pooled, GPD fitted by maximum likelihood, xi held in [0, 0.9]; 0 when under 200 excesses.
+.efdr_curve_shape <- function(null, tau_u = .EFDR_CURVE_TAU_U, min_block = 100L) {
+  n <- .efdr_null_dir(null)
+  blk <- paste(floor(n$e / 0.5), floor(n$lc / 0.3))
+  vapply(c(dn = "dn", up = "up"), function(d) {
+    s <- n$dir == d
+    x <- unlist(lapply(split(n$a[s], blk[s]), function(aa) {
+      if (length(aa) < min_block) return(NULL)
+      u <- stats::quantile(aa, tau_u, names = FALSE); ex <- aa[aa > u] - u
+      if (length(ex) < 5 || mean(ex) <= 0) return(NULL)
+      ex / mean(ex)
+    }))
+    if (length(x) < 200) return(0)
+    min(max(.efdr_gpd_shape(x), 0), 0.9)
+  }, numeric(1))
+}
+
+# The tail curve of one embryo-matched table `m`, trained on its own null rows `null`: per direction and grid
+# cell, the 0.9 quantile u and GPD scale sigma of a window around the cell (the table's window rule, widened
+# 1.25-fold at a time until it holds `.EFDR_CURVE_MIN_N` draws or reaches 4 x max_we). A window with fewer
+# than 30 draws gets no curve (sigma NA).
+.efdr_curve_windows <- function(m, null, xi, we = 0.75, wc = 0.4, max_we = 2.5,
+                                tau_u = .EFDR_CURVE_TAU_U, min_n = .EFDR_CURVE_MIN_N) {
+  n <- .efdr_null_dir(null)
+  GR <- expand.grid(eb = m$egrid, pe = m$pegrid)
+  out <- list(xi = xi, mass = 1 - tau_u)
+  for (d in c("dn", "up")) {
+    s <- n[n$dir == d, , drop = FALSE]; s <- s[order(s$e), , drop = FALSE]
+    e <- s$e; l <- s$lc; a <- s$a
+    U <- matrix(NA_real_, nrow(GR), 2, dimnames = list(NULL, c("u", "sigma")))
+    for (r in seq_len(nrow(GR))) {
+      eb <- GR$eb[r]; pe <- GR$pe[r]; ww <- we; wl <- wc; keep <- integer(0)
+      repeat {
+        lo <- findInterval(eb - ww, e) + 1L; hi <- findInterval(eb + ww, e)
+        if (hi >= lo) { j <- lo:hi; keep <- j[abs(l[j] - pe) <= wl] }
+        if (length(keep) >= min_n || ww >= 4 * max_we) break
+        ww <- ww * 1.25; wl <- wl * 1.25
+      }
+      if (length(keep) < 30L) next
+      aa <- a[keep]; u <- stats::quantile(aa, tau_u, names = FALSE); ex <- aa[aa > u] - u
+      U[r, ] <- c(u, if (length(ex)) mean(ex) * (1 - xi[[d]]) else NA_real_)
+    }
+    out[[d]] <- U
+  }
+  out
+}
+
+# Tail p past a table's top quantile from its curve `cv` (direction `d`): min(0.001, 0.1 * S(|z|)), S the GPD
+# survival function above u. `ri` grid rows, `a` |z|, `qn` the table's top quantile there. Rows the curve
+# cannot price (no scale, or |z| not past both the top quantile and u) keep the table's floor.
+.efdr_curve_p <- function(cv, d, ri, a, qn, floor_p) {
+  u <- cv[[d]][ri, "u"]; sg <- cv[[d]][ri, "sigma"]; xi <- cv$xi[[d]]
+  S <- if (xi > 1e-8) (1 + xi * pmax(a - u, 0) / sg)^(-1 / xi) else exp(-pmax(a - u, 0) / sg)
+  p <- pmin(floor_p, cv$mass * S)
+  p[!is.finite(sg) | sg <= 0 | a <= qn | a <= u] <- floor_p
+  p
+}
+
 # right-tail probability of |z| = `a` at (expression `e`, arm-size `pe`) against a
 # 2-D tail surface. NA where the surface is absent (too-sparse stratum) or pe is
-# missing -> caller defers to the ordinary test.
-.efdr_tail_2d <- function(Q, taus, egrid, pegrid, e, pe, a) {
+# missing -> caller defers to the ordinary test. With a tail curve `cv` (and its direction `d`), a |z| past
+# the top quantile is priced by the curve instead of the table's floor (see .efdr_curve_p).
+.efdr_tail_2d <- function(Q, taus, egrid, pegrid, e, pe, a, cv = NULL, d = NULL) {
   if (is.null(Q)) return(rep(NA_real_, length(a)))
   ne <- length(egrid); nt <- length(taus)
   ie <- pmin(pmax(findInterval(e, egrid), 1L), ne)
   ip <- pmin(pmax(findInterval(pe, pegrid), 1L), length(pegrid))
   ri <- (ip - 1L) * ne + ie                            # row in GR (eb fastest)
-  vapply(seq_along(a), function(k) {
+  p <- vapply(seq_along(a), function(k) {
     if (is.na(ri[k]) || is.na(a[k])) return(NA_real_)
     qi <- Q[ri[k], ]; ak <- a[k]
     if (ak <= qi[1])  return(1 - taus[1] * 0.5)
@@ -820,6 +924,11 @@ train_efdr_model <- function(null, detection = NULL, taus = .EFDR_TAUS,
     j <- max(which(qi <= ak))
     1 - (taus[j] + (ak - qi[j]) / (qi[j + 1] - qi[j]) * (taus[j + 1] - taus[j]))
   }, numeric(1))
+  if (!is.null(cv) && !is.null(cv[[d]])) {
+    f <- which(!is.na(p) & a > Q[cbind(ri, nt)])
+    if (length(f)) p[f] <- .efdr_curve_p(cv, d, ri[f], a[f], Q[cbind(ri[f], nt)], 1 - taus[nt])
+  }
+  p
 }
 
 # Nearest knot (log scale) to each contrast's embryo count, among the knots that have a table. NA stays NA.
@@ -832,7 +941,7 @@ train_efdr_model <- function(null, detection = NULL, taus = .EFDR_TAUS,
 }
 
 # Tail p from the embryo-matched tables: each row reads the table of the nearest knot to `emb`, the
-# embryos in its thinner group. `dir` is "dn"/"up" relative to the thinner group, `lc` log10(thin cells + 1).
+# embryos in its thinner group, continued past the table's top quantile by the knot's tail curve if it has one. `dir` is "dn"/"up" relative to the thinner group, `lc` log10(thin cells + 1).
 .efdr_tail_by_embryos <- function(by_embryos, emb, e, lc, a, dir) {
   p <- rep(NA_real_, length(a))
   kn <- .efdr_nearest_knot(by_embryos$knots, emb)
@@ -840,7 +949,8 @@ train_efdr_model <- function(null, detection = NULL, taus = .EFDR_TAUS,
     m <- by_embryos$models[[match(k, by_embryos$knots)]]
     for (d in c("dn", "up")) {
       ix <- which(kn == k & dir == d)
-      if (length(ix)) p[ix] <- .efdr_tail_2d(m$surf[[d]], m$taus, m$egrid, m$pegrid, e[ix], lc[ix], a[ix])
+      if (length(ix)) p[ix] <- .efdr_tail_2d(m$surf[[d]], m$taus, m$egrid, m$pegrid, e[ix], lc[ix], a[ix],
+                                             cv = m$curve, d = d)
     }
   }
   p
@@ -937,21 +1047,28 @@ train_efdr_model <- function(null, detection = NULL, taus = .EFDR_TAUS,
 #'   `.EFDR_MIN_REP_EMB` = 2). Needs `counts` to carry `n_emb_ctrl` / `n_emb_pert`
 #'   (produced by `.efdr_arm_counts`); without them nothing is gated on this axis.
 #' @param group_col Column the FDR is computed within (default `cell_group`).
-#' @return `deg_tbl` with added `empirical_p` and `empirical_fdr`.
+#' @param fdr_rule How `empirical_p` and `empirical_fdr` are formed. `"tail"` (default): the tail p alone,
+#'   Benjamini-Hochberg within `group_col` over the tested genes; a gene with no defined statistic
+#'   (non-finite z, or posterior SD not positive) or no tail p is not callable (p = 1). `"both"`: the
+#'   previous rule, which also required ashr's s-value (see Details).
+#' @return `deg_tbl` with added `empirical_p`, `empirical_fdr` and `statistic_undefined`.
 #' @section Tail p, by embryos and for zero-count genes: When the model has embryo-matched tables
 #'   (`by_embryos`, see [train_efdr_model()]), a gene's tail p is read from the table of the nearest
 #'   embryo knot to the embryos in its contrast's thinner group (`n_pert_pb` or `n_ctrl_pb` from
 #'   `support`; without them, the most embryos detecting any gene of the cell type in that group); the
 #'   pooled table is used where that count is missing. A gene the DEG test scored from the count
 #'   likelihood (a finite `zero_count_z`: no counts in exactly one group) takes its tail p from the
-#'   model's `zero_count_null` instead, where one is available for its knot and direction.
+#'   model's `zero_count_null` instead, where one is available for its knot and direction. A knot's table
+#'   that carries a tail `curve` prices a |z| past its top quantile from that curve rather than at the
+#'   table's 0.001 floor; the zero-count null is never extended.
 #' @details The tail null is conditioned on **expression x thin-arm cell count**
 #'   (not %embryos / global ratio), so a real depletion (huge |z|, deep arm) is
 #'   kept while a thin-arm sampling artifact of the same |z| is demoted. Each call
 #'   is matched on `min(n_ctrl_cells, n_pert_cells)` (the thinner arm) and the sign
 #'   of the effect **in that thin arm**, which generalizes to perturbation-heavy
-#'   designs (where the control arm is the thin one). `empirical_p = max(p_ashr,
-#'   p_tail)`: the empirical step may only *demote* a call ashr made.
+#'   designs (where the control arm is the thin one). Under the default `fdr_rule = "tail"`,
+#'   `empirical_p = p_tail` and `empirical_fdr = BH(p_tail)` within `group_col`. Under `fdr_rule = "both"`,
+#'   `empirical_p = max(p_ashr, p_tail)`: the empirical step may only *demote* a call ashr made, and
 #'   `empirical_fdr = max(s-value(p_ashr), BH(p_tail))` within `group_col`: ashr's s-value (the mean lfsr of
 #'   every gene with an lfsr no larger, the estimated false sign rate among the genes called at that lfsr;
 #'   see `.efdr_svalue()`) on the ashr side, Benjamini-Hochberg on the tail side. Both are taken over the
@@ -963,7 +1080,8 @@ annotate_empirical_fdr_model <- function(model, deg_tbl, log_ratio = NULL, detec
                                          min_pseudobulks = .EFDR_MIN_PB,
                                          gates = .EFDR_DEFAULT_GATES,
                                          min_replicate_embryos = .EFDR_MIN_REP_EMB,
-                                         group_col = "cell_group") {
+                                         group_col = "cell_group", fdr_rule = c("tail", "both")) {
+  fdr_rule <- match.arg(fdr_rule)
   gates <- setdiff(as.character(gates), c("", NA_character_))
   if (length(bad <- setdiff(gates, .EFDR_GATES)))
     stop("unknown gate(s): ", paste(bad, collapse = ", "),
@@ -1002,6 +1120,10 @@ annotate_empirical_fdr_model <- function(model, deg_tbl, log_ratio = NULL, detec
     dplyr::mutate(
       z = if ("z" %in% names(.)) .data$z
           else .data$perturb_to_ctrl_shrunken_lfc / .data$perturb_to_ctrl_shrunken_lfc_se,
+      # no finite statistic (or no positive posterior SD): nothing to price, so never callable
+      statistic_undefined = !is.finite(.data$z) |
+        (if ("perturb_to_ctrl_shrunken_lfc_se" %in% names(.)) !(.data$perturb_to_ctrl_shrunken_lfc_se > 0) %in% TRUE
+         else FALSE),
       .a = abs(.data$z),
       # thin arm = the smaller of the two arms; its cell count is the tail covariate.
       thin_arm_cells = pmin(.data$n_ctrl_cells, .data$n_pert_cells),
@@ -1058,9 +1180,13 @@ annotate_empirical_fdr_model <- function(model, deg_tbl, log_ratio = NULL, detec
     }
   }
   out$p_tail <- pmin(pmax(emp_tail, 0), 1)               # thin-arm sampling-artifact floor
-  # empirical_p = max of the two demote-only floors: ashr (ordinary significance) and tail
-  # (thin-arm artifact). A missing tail drops out of the max (no fallback hole).
-  out$empirical_p <- pmax(out$p_ashr, dplyr::coalesce(out$p_tail, 0))
+  # empirical_p. The default rule ("tail") is the tail p alone: the null already prices the shrunken
+  # statistic, so ashr's own p adds nothing but lost calls; a gene with no tail p or no defined statistic
+  # gets 1. The previous rule ("both") is the max of the two demote-only floors, ashr (ordinary
+  # significance) and tail, a missing tail dropping out of the max.
+  out$empirical_p <- if (fdr_rule == "tail")
+    ifelse(out$statistic_undefined | is.na(out$p_tail), 1, out$p_tail)
+  else pmax(out$p_ashr, dplyr::coalesce(out$p_tail, 0))
 
   # REPLICABILITY (not_replicated): the gene must have been seen in at least
   # `min_replicate_embryos` distinct embryos of AT LEAST ONE arm. At ~500 UMI/cell most genes
@@ -1188,18 +1314,23 @@ annotate_empirical_fdr_model <- function(model, deg_tbl, log_ratio = NULL, detec
   # Only TESTED genes enter either: a gene stopped by an applied gate (gate_reason set) can never be
   # called, so it is not a test. It is left out of the s-value and out of BH's count, and gets fdr 1.
   # A missing tail -> 0 (non-constraining), matching the empirical_p max().
+  # Under the default rule ("tail") the FDR is BH of the tail p alone over the tested genes (a gene with
+  # no tail p or no defined statistic enters with p = 1); the s-value is not taken.
   out$.tested <- is.na(out$gate_reason)
+  out$.p_rule <- ifelse(out$statistic_undefined | is.na(out$p_tail), 1, out$p_tail)
   out <- out %>%
     dplyr::group_by(dplyr::across(all_of(group_col))) %>%
     dplyr::mutate(
-      .q_ashr = .efdr_over_tested(pmax(.data$p_ashr, 0), .data$.tested, .efdr_svalue),
-      .q_tail = .efdr_over_tested(dplyr::coalesce(.data$p_tail, 0), .data$.tested,
-                                  function(p) stats::p.adjust(p, "BH")),
+      .q_ashr = if (fdr_rule == "both") .efdr_over_tested(pmax(.data$p_ashr, 0), .data$.tested, .efdr_svalue)
+                else 0,
+      .q_tail = if (fdr_rule == "both")
+                  .efdr_over_tested(dplyr::coalesce(.data$p_tail, 0), .data$.tested, function(p) stats::p.adjust(p, "BH"))
+                else .efdr_over_tested(.data$.p_rule, .data$.tested, function(p) stats::p.adjust(p, "BH")),
       empirical_fdr = pmax(.data$.q_ashr, .data$.q_tail)) %>%
     dplyr::ungroup()
   out$empirical_fdr[out$empirical_p >= 1] <- 1           # gated (uncallable) genes: fdr = 1 too
   out <- out %>%
-    dplyr::select(-".dir", -".a", -".thin_is_ko", -".q_ashr", -".q_tail", -".tested")  # keep p_ashr/p_tail/thin_arm_cells/K_*
+    dplyr::select(-".dir", -".a", -".thin_is_ko", -".q_ashr", -".q_tail", -".tested", -".p_rule")  # keep p_ashr/p_tail/thin_arm_cells/K_*
   # Per-experiment efdr diagnostics (attached as an attribute so callers -- e.g. the mcclintock
   # decorator stage -- can persist them; the located min-arm K in particular is otherwise only in
   # the log). Counts are gate MEMBERSHIP (a call may satisfy more than one gate, so they need not sum).
@@ -1224,6 +1355,9 @@ annotate_empirical_fdr_model <- function(model, deg_tbl, log_ratio = NULL, detec
     n_gate_no_shared_batch = sum(no_shared_gate, na.rm = TRUE),
     n_tail_by_embryos     = as.integer(n_by_embryos),
     n_tail_zero_count     = as.integer(n_zero_count_tail),
+    n_tail_curve          = if (length(model$taus)) sum(out$p_tail < 1 - max(model$taus) - 1e-12, na.rm = TRUE) else 0L,
+    n_statistic_undefined = sum(out$statistic_undefined, na.rm = TRUE),
+    fdr_rule              = fdr_rule,
     stringsAsFactors = FALSE)
   out
 }

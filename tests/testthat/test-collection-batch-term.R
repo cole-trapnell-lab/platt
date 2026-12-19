@@ -100,8 +100,9 @@ test_that("no_shared_batch_umis gates only a batch-term table", {
   deg <- tibble::tibble(gene_short_name = c("a", "b", "c", "d"), id = c("a", "b", "c", "d"), cell_group = "ct",
                         log_mean_expression = 0, perturb_to_ctrl_shrunken_lfc = c(2, 2, 2, 2),
                         perturb_to_ctrl_shrunken_lfc_se = 0.2, perturb_to_ctrl_p_value = 1e-6)
+  # no tail table here, so the previous rule (ashr alone where the tail is missing) is the one that can call
   model <- list(surf = NULL, taus = NULL)
-  ann <- function(d) suppressMessages(annotate_empirical_fdr_model(model, d, gates = .EFDR_DEFAULT_GATES))
+  ann <- function(d) suppressMessages(annotate_empirical_fdr_model(model, d, gates = .EFDR_DEFAULT_GATES, fdr_rule = "both"))
   plain <- ann(deg)
   expect_true(all(is.na(plain$gate_reason)))
   bt <- dplyr::mutate(deg, n_shared_batches = c(2L, 2L, 0L, NA), umi_pert_shared = c(5, 0, 0, 0), umi_ctrl_shared = c(9, 0, 0, 0))

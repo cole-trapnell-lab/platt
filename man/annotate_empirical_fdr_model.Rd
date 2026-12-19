@@ -15,7 +15,8 @@ annotate_empirical_fdr_model(
   min_pseudobulks = .EFDR_MIN_PB,
   gates = .EFDR_DEFAULT_GATES,
   min_replicate_embryos = .EFDR_MIN_REP_EMB,
-  group_col = "cell_group"
+  group_col = "cell_group",
+  fdr_rule = c("tail", "both")
 )
 }
 \arguments{
@@ -59,9 +60,14 @@ least one arm for the \code{not_replicated} gate to pass it (default
 (produced by \code{.efdr_arm_counts}); without them nothing is gated on this axis.}
 
 \item{group_col}{Column the FDR is computed within (default \code{cell_group}).}
+
+\item{fdr_rule}{How \code{empirical_p} and \code{empirical_fdr} are formed. \code{"tail"} (default): the tail p alone,
+Benjamini-Hochberg within \code{group_col} over the tested genes; a gene with no defined statistic
+(non-finite z, or posterior SD not positive) or no tail p is not callable (p = 1). \code{"both"}: the
+previous rule, which also required ashr's s-value (see Details).}
 }
 \value{
-\code{deg_tbl} with added \code{empirical_p} and \code{empirical_fdr}.
+\code{deg_tbl} with added \code{empirical_p}, \code{empirical_fdr} and \code{statistic_undefined}.
 }
 \description{
 Annotate a DEG table with per-gene empirical p and FDR.
@@ -72,7 +78,9 @@ The tail null is conditioned on \strong{expression x thin-arm cell count}
 kept while a thin-arm sampling artifact of the same |z| is demoted. Each call
 is matched on \code{min(n_ctrl_cells, n_pert_cells)} (the thinner arm) and the sign
 of the effect \strong{in that thin arm}, which generalizes to perturbation-heavy
-designs (where the control arm is the thin one). \code{empirical_p = max(p_ashr, p_tail)}: the empirical step may only \emph{demote} a call ashr made.
+designs (where the control arm is the thin one). Under the default \code{fdr_rule = "tail"},
+\code{empirical_p = p_tail} and \code{empirical_fdr = BH(p_tail)} within \code{group_col}. Under \code{fdr_rule = "both"},
+\code{empirical_p = max(p_ashr, p_tail)}: the empirical step may only \emph{demote} a call ashr made, and
 \code{empirical_fdr = max(s-value(p_ashr), BH(p_tail))} within \code{group_col}: ashr's s-value (the mean lfsr of
 every gene with an lfsr no larger, the estimated false sign rate among the genes called at that lfsr;
 see \code{.efdr_svalue()}) on the ashr side, Benjamini-Hochberg on the tail side. Both are taken over the
@@ -86,6 +94,8 @@ embryo knot to the embryos in its contrast's thinner group (\code{n_pert_pb} or 
 \code{support}; without them, the most embryos detecting any gene of the cell type in that group); the
 pooled table is used where that count is missing. A gene the DEG test scored from the count
 likelihood (a finite \code{zero_count_z}: no counts in exactly one group) takes its tail p from the
-model's \code{zero_count_null} instead, where one is available for its knot and direction.
+model's \code{zero_count_null} instead, where one is available for its knot and direction. A knot's table
+that carries a tail \code{curve} prices a |z| past its top quantile from that curve rather than at the
+table's 0.001 floor; the zero-count null is never extended.
 }
 
