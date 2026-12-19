@@ -12,12 +12,19 @@ changes stay ashr's.
 * Genes with no counts in exactly one group are scored from the count
   likelihood (`zero_count_scores()`). New columns `zero_count_z`,
   `zero_count_expected_umis`.
-* `empirical_fdr` is `max(s-value of lfsr, BH of the tail p)` within the cell
-  type, over the tested genes only (gated genes get 1).
+* `empirical_p` is the empirical null's tail p and `empirical_fdr` is BH of it
+  within the cell type, over the tested genes only (gated genes get 1)
+  (`annotate_empirical_fdr_model(fdr_rule = "tail")`). A gene with no defined
+  statistic (non-finite z, or posterior SD not positive) or no tail p is not
+  callable; new column `statistic_undefined`. `fdr_rule = "both"` keeps the
+  previous rule, `max(s-value of lfsr, BH of the tail p)`.
 * `build_empirical_null()`: `n_reps` splits per size, `n_cell_types = 0` for
   every cell type, default split sizes 3–42 embryos. `train_efdr_model()` fits
   tail tables matched on embryos and a null for zero-count genes, which
-  `annotate_empirical_fdr_model()` reads.
+  `annotate_empirical_fdr_model()` reads. The tail tables are trained on tested
+  genes with counts in both groups (genes with no counts in one group are
+  priced by the zero-count null), and each embryo-matched table is continued
+  below its 0.001 floor by a generalised Pareto tail (`tail_curve = TRUE`).
 * `contrast_helper()` centres a knockout contrast on the median effect of the
   genes with UMIs in both groups, within the same window. Before, genes with no
   UMIs in one group, which sit at that group's floor value, could set the
@@ -32,7 +39,9 @@ changes stay ashr's.
   (`closed_form_batch_coefficients()`). The effect is estimated within the
   collection batches holding both the perturbation and its controls; the
   zero-count likelihood reads only those batches' UMIs. The table gains
-  `n_shared_batches`, `umi_pert_shared` and `umi_ctrl_shared`.
+  `n_shared_batches`, `umi_pert_shared` and `umi_ctrl_shared`, and
+  `n_pert_pb_shared` / `n_ctrl_pb_shared` (each group's embryos with cells of
+  the type in the shared batches).
 * Gate `no_shared_batch_umis`, in `.EFDR_DEFAULT_GATES`: with a batch term, a
   gene with no UMIs in the shared batches (or every gene of a cell type with
   none) is untested. Never fires on a table from a fit without a batch term.
