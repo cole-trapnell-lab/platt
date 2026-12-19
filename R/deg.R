@@ -1259,7 +1259,9 @@ collect_coefficients_for_shrinkage <- function(cds, model_tbl, abs_expr_thresh, 
 #'   `~ 0 + perturbation + <batch_col>` (closed form, `closed_form_batch_coefficients()`): its effect is
 #'   estimated within the batches holding both the perturbation and controls, the zero-count likelihood
 #'   reads only those batches' UMIs, and the table gains `n_shared_batches`, `umi_pert_shared` and
-#'   `umi_ctrl_shared` (genes with none are marked untested by `annotate_empirical_fdr_model()`). Needs
+#'   `umi_ctrl_shared` (genes with none are marked untested by `annotate_empirical_fdr_model()`), and
+#'   `n_pert_pb_shared` / `n_ctrl_pb_shared` (each group's embryos with cells of the type in those
+#'   batches: the embryos the contrast rests on). Needs
 #'   `fit_method = "closed_form"`, no nuisance term, and one perturbation per call. `NULL` (default): no
 #'   batch term.
 #' @param filter_mode Gene filtering strategy ("global" uses aggregate detection, "by_background_count" uses per-cell-type background rates).
@@ -2192,8 +2194,12 @@ compare_gene_expression_within_node <- function(cell_group,
     { if (is.null(batch_parts)) . else {
         u <- function(lv) if (is.null(raw_umis)) rep(0, nrow(.)) else
           as.numeric(raw_umis$counts[match(.$id, rownames(raw_umis$counts)), lv])
+        sh <- batch_parts$bt %in% batch_parts$shared
         dplyr::mutate(., n_shared_batches = length(batch_parts$shared),
-                      umi_pert_shared = u(batch_parts$oth), umi_ctrl_shared = u(control_ids[1]))
+                      umi_pert_shared = u(batch_parts$oth), umi_ctrl_shared = u(control_ids[1]),
+                      # embryos (this cell type's pseudobulks) in the batches holding both groups: the only
+                      # embryos the batch-term contrast is estimated from (McClintock warns when controls are few)
+                      n_pert_pb_shared = sum(batch_parts$isc & sh), n_ctrl_pb_shared = sum(!batch_parts$isc & sh))
       } } %>%
     dplyr::left_join(gene_map, by = "id") %>%
     dplyr::group_by(term) %>%

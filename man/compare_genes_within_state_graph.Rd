@@ -96,7 +96,9 @@ When given, each perturbation is fitted against the controls with a fixed batch 
 \verb{~ 0 + perturbation + <batch_col>} (closed form, \code{closed_form_batch_coefficients()}): its effect is
 estimated within the batches holding both the perturbation and controls, the zero-count likelihood
 reads only those batches' UMIs, and the table gains \code{n_shared_batches}, \code{umi_pert_shared} and
-\code{umi_ctrl_shared} (genes with none are marked untested by \code{annotate_empirical_fdr_model()}). Needs
+\code{umi_ctrl_shared} (genes with none are marked untested by \code{annotate_empirical_fdr_model()}), and
+\code{n_pert_pb_shared} / \code{n_ctrl_pb_shared} (each group's embryos with cells of the type in those
+batches: the embryos the contrast rests on). Needs
 \code{fit_method = "closed_form"}, no nuisance term, and one perturbation per call. \code{NULL} (default): no
 batch term.}
 
