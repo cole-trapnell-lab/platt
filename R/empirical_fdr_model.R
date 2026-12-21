@@ -1156,8 +1156,10 @@ annotate_empirical_fdr_model <- function(model, deg_tbl, log_ratio = NULL, detec
 
   out <- deg_tbl %>%
     dplyr::mutate(
-      z = if ("z" %in% names(.)) .data$z
-          else .data[[stat_cols[1]]] / .data[[stat_cols[2]]],
+      # From the statistic's columns whenever the table has them, so a table decorated before (whose z may
+      # be another statistic's) is priced on the model's statistic; a bare z only when they are absent.
+      z = if (all(stat_cols %in% names(.))) .data[[stat_cols[1]]] / .data[[stat_cols[2]]]
+          else .data$z,
       # no finite statistic (or no positive standard error): nothing to price, so never callable
       statistic_undefined = !is.finite(.data$z) |
         (if (stat_cols[2] %in% names(.)) !(.data[[stat_cols[2]]] > 0) %in% TRUE else FALSE),

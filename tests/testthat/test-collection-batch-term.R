@@ -219,6 +219,9 @@ test_that("the empirical null's statistic travels with the model and must match 
                "built on 'unshrunken'")
   old <- suppressMessages(annotate_empirical_fdr_model(m_old, deg, gates = character()))
   expect_equal(old$z, c(0, 0))                                      # shrunken_lfc / shrunken_lfc_se
+  # a table decorated before carries a z, possibly another statistic's: re-pricing it uses the model's statistic
+  expect_equal(suppressMessages(annotate_empirical_fdr_model(m, dplyr::mutate(deg, z = c(0, 0)), gates = character()))$z,
+               c(6, 0.2))
   # a standard error that is not positive leaves the statistic undefined
   bad <- dplyr::mutate(deg, perturb_to_ctrl_raw_lfc_se = c(0, 0.5))
   expect_equal(suppressMessages(annotate_empirical_fdr_model(m, bad, gates = character()))$statistic_undefined, c(TRUE, FALSE))
