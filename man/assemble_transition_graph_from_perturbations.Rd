@@ -22,8 +22,13 @@ assemble_transition_graph_from_perturbations(
   verbose = FALSE,
   edge_allowlist = NULL,
   edge_denylist = NULL,
-  newdata = tibble()
+  newdata = tibble(),
+  p_adjust_method = "none"
 )
+}
+\arguments{
+\item{p_adjust_method}{Multiple-testing correction for the loss and gain calls; passed to
+\code{assess_perturbation_effects()}. Default \code{"none"} (raw p-values).}
 }
 \description{
 This function takes as input a control timeseries Hooke model, and a set of timeseries perturbation models.

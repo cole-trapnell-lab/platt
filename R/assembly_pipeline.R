@@ -253,6 +253,8 @@ run_wildtype_assembly <- function(cds,
 #' @param batches_excluded_from_assembly Vector of batches to exclude.
 #' @param component_col Column name for component labels.
 #' @param embryo_size_factors Optional size factors for embryo data.
+#' @param p_adjust_method Multiple-testing correction for the loss and gain calls; passed to
+#'   `assess_perturbation_effects()`. Default `"none"` (raw p-values).
 #'
 #' @return An igraph object for the assembled mutant graph, or the WT graph on failure.
 #'
@@ -288,7 +290,8 @@ run_perturbation_assembly <- function(cds,
                                       log_abund_detection_thresh = -5,
                                       batches_excluded_from_assembly = c(),
                                       component_col = "partition",
-                                      embryo_size_factors = NULL) {
+                                      embryo_size_factors = NULL,
+                                      p_adjust_method = "none") {
     message("Starting mutant fits...")
     perturb_models_tbl <- suppressWarnings(fit_mt_models(cds,
         sample_group = sample_group,
@@ -334,7 +337,8 @@ run_perturbation_assembly <- function(cds,
         log_abund_detection_thresh = log_abund_detection_thresh,
         min_lfc = min_lfc,
         verbose = verbose,
-        newdata = newdata
+        newdata = newdata,
+        p_adjust_method = p_adjust_method
     )
 
     # this makes a prediction for every measured timepoint
