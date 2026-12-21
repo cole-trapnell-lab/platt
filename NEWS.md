@@ -15,9 +15,17 @@ changes stay ashr's.
 * `empirical_p` is the empirical null's tail p and `empirical_fdr` is BH of it
   within the cell type, over the tested genes only (gated genes get 1)
   (`annotate_empirical_fdr_model(fdr_rule = "tail")`). A gene with no defined
-  statistic (non-finite z, or posterior SD not positive) or no tail p is not
+  statistic (non-finite z, or standard error not positive) or no tail p is not
   callable; new column `statistic_undefined`. `fdr_rule = "both"` keeps the
   previous rule, `max(s-value of lfsr, BH of the tail p)`.
+* The statistic the empirical null prices is the unshrunken effect over its
+  standard error, `raw_lfc / raw_lfc_se`, not ashr's shrunken effect over its
+  posterior SD (`build_empirical_null(statistic = "unshrunken")`). The null
+  records it (attribute `statistic`), `train_efdr_model()` carries it into the
+  model (`model$statistic`), and `annotate_empirical_fdr_model()` uses the
+  model's and stops if asked for another; a model without one was built on the
+  shrunken statistic. `statistic = "shrunken"` keeps the previous one. ashr
+  still supplies the shrunken fold changes and `lfsr`.
 * `build_empirical_null()`: `n_reps` splits per size, `n_cell_types = 0` for
   every cell type, default split sizes 3–42 embryos. `train_efdr_model()` fits
   tail tables matched on embryos and a null for zero-count genes, which
@@ -41,7 +49,14 @@ changes stay ashr's.
   zero-count likelihood reads only those batches' UMIs. The table gains
   `n_shared_batches`, `umi_pert_shared` and `umi_ctrl_shared`, and
   `n_pert_pb_shared` / `n_ctrl_pb_shared` (each group's embryos with cells of
-  the type in the shared batches).
+  the type in the shared batches). Its standard error is embryo-based
+  (`embryo_se = TRUE`): the leverage-corrected (HC3) sandwich variance of the
+  effect over the embryo pseudobulks in the shared batches, as a ratio to the
+  quasi-Poisson variance, moderated across the cell type's genes with
+  `limma::fitFDist()` (`.embryo_se_ratio()`). A gene where that ratio is
+  undefined (no counts in one shared batch, or a pseudobulk at leverage above
+  0.99) takes the quasi-Poisson variance scaled by `max(1, s0)`, s0 the
+  moderation's prior scale. `limma` is a new import.
 * Gate `no_shared_batch_umis`, in `.EFDR_DEFAULT_GATES`: with a batch term, a
   gene with no UMIs in the shared batches (or every gene of a cell type with
   none) is untested. Never fires on a table from a fit without a batch term.

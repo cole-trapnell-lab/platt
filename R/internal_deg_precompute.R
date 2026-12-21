@@ -304,11 +304,16 @@ closed_form_state_coefficients <- function(cds, term = "cell_group", abs_expr_th
 #' effect that moves the centring), and `annotate_empirical_fdr_model()` marks them untested
 #' (`no_shared_batch_umis`) from the `n_shared_batches` / `umi_*_shared` columns the DEG table carries.
 #'
+#' With `embryo_se` (default) the standard error is the embryo-based one: Var(theta) = rho_post phi / I, rho_post
+#' measured from how the effect moves between embryo pseudobulks in C' (see `.embryo_se_ratio()`); both levels'
+#' standard errors are scaled by sqrt(rho_post), so their quadrature sum carries it.
+#'
 #' @inheritParams closed_form_state_coefficients
+#' @param embryo_se Use the embryo-based standard error (default `TRUE`); `FALSE` keeps sqrt(phi / I).
 #' @return the same structure as `closed_form_state_coefficients()`.
 #' @keywords internal
 closed_form_batch_coefficients <- function(cds, term = "perturbation", batch_col, control_level = "Control",
-                                           abs_expr_thresh = 1e-3) {
+                                           abs_expr_thresh = 1e-3, embryo_se = TRUE) {
   pp <- .contrast_batch_parts(cds, term, batch_col, control_level)
   if (is.null(pp))
     stop("collection batch term: expected the levels ", control_level, " + one perturbation; got ",
@@ -376,8 +381,90 @@ closed_form_batch_coefficients <- function(cds, term = "perturbation", batch_col
     coefficients[noinfo, ] <- po$coefficients[noinfo, c(pp$oth, control_level), drop = FALSE]
     stderr[noinfo, ] <- po$stdev.unscaled[noinfo, c(pp$oth, control_level), drop = FALSE]
   }
+  if (embryo_se) {
+    es <- .embryo_se_ratio(Y, sf, pp, disp_fit)
+    stderr <- stderr * sqrt(es$rho_post)                                # both levels: the quadrature sum scales by rho_post
+  }
   coefficients <- coefficients[, pp$lv, drop = FALSE]; stderr <- stderr[, pp$lv, drop = FALSE]
   rownames(coefficients) <- rownames(stderr) <- rownames(Y)
   tibble::tibble(coefficients = coefficients, stdev.unscaled = stderr, sigma = dispersion,
                  df.residual = rep(df, G), trend = mean_expr, est_dispersion = dispersion, disp_fit = disp_fit)
+}
+
+#' Embryo-based standard error of the collection-term fit's effect
+#'
+#' The fit's standard error, sqrt(phi / I), assumes every embryo pseudobulk's variance is phi times its mean,
+#' phi the dispersion trend. This measures instead how much theta's estimate moves from embryo to embryo
+#' (a sandwich, or robust, variance) over the pseudobulks in the shared collections C', and returns the
+#' factor rho_post by which the variance is scaled.
+#'
+#' Per pseudobulk j in collection b: mu_j = Size_Factor_j x the fitted rate; r_j = y_j - mu_j; its weight in
+#' theta's score once the collection terms are profiled out, c_j = 1[j in the perturbation] - w_b with
+#' w_b = mu_cb / T_b; its leverage h_j = mu_j / T_b + c_j^2 mu_j / I. Then V = sum_j c_j^2 r_j^2 / (1 - h_j)^2 / I^2
+#' (leverage-corrected, HC3; without the correction a collection holding one embryo of a group, which fits
+#' itself, collapses the sum) and rho = V / (phi / I), which is 1 when the pooled-count formula is right.
+#' With few embryos rho is noisy, so it is moderated toward the cell type's typical value with limma's
+#' empirical Bayes rule: `limma::fitFDist(rho, df1 = n - |C'| - 1)` gives s0 and d0, and
+#' rho_post = (df1 rho + d0 s0) / (df1 + d0). A gene with any pseudobulk at h_j > 0.99, or with rho
+#' undefined, takes rho_post = max(1, s0) (the sum without those pseudobulks can understate the spread).
+#' rho is undefined in particular for a gene with no counts at all in one of the shared collections (its
+#' leverage there is 0 / 0): in the GAP16 evaluation that was 8-24% of a crispant's tested genes with counts
+#' in both groups, nearly all with under ~10 UMIs. Genes with no counts in C' on one side or both, and every
+#' gene of a cell type with fewer than 50 genes to moderate over or no residual degrees of freedom, keep
+#' rho_post = 1.
+#'
+#' @param Y genes x pseudobulks counts (sparse).
+#' @param sf pseudobulk Size_Factor.
+#' @param pp `.contrast_batch_parts()` output.
+#' @param disp_fit the dispersion trend per gene.
+#' @return list: `rho_post` (per gene, used), `rho` (raw ratio, NA where not used), `dropped` (pseudobulks
+#'   at h > 0.99 per gene), `prior_df` (d0), `prior_scale` (s0), `df`.
+#' @keywords internal
+.embryo_se_ratio <- function(Y, sf, pp, disp_fit) {
+  G <- nrow(Y); rho <- rep(NA_real_, G); post <- rep(1, G); dropped <- rep(0L, G)
+  d0 <- NA_real_; s0 <- NA_real_; dfs <- NA_real_
+  out <- function() list(rho_post = post, rho = rho, dropped = dropped, prior_df = d0, prior_scale = s0, df = dfs)
+  if (!length(pp$shared)) return(out())
+  inC <- pp$bt %in% pp$shared; Yc <- Y[, inC, drop = FALSE]; sfc <- sf[inC]; nC <- sum(inC)
+  cell <- factor(paste(ifelse(pp$isc[inC], "c", "k"), pp$bt[inC], sep = "|"))
+  A <- Matrix::sparseMatrix(i = seq_len(nC), j = as.integer(cell), x = 1, dims = c(nC, nlevels(cell)),
+                            dimnames = list(NULL, levels(cell)))
+  K <- as.matrix(Yc %*% A); O <- Matrix::colSums(A * sfc)
+  ic <- match(paste("c", pp$shared, sep = "|"), levels(cell)); ik <- match(paste("k", pp$shared, sep = "|"), levels(cell))
+  KcS <- rowSums(K[, ic, drop = FALSE]); KkS <- rowSums(K[, ik, drop = FALSE]); fin <- KcS > 0 & KkS > 0
+  dfs <- nC - length(pp$shared) - 1
+  if (!any(fin) || dfs <= 0) return(out())
+  # the fit's Newton solve, repeated over C' only
+  Oc <- O[ic]; Ok <- O[ik]; Tm <- K[fin, ic, drop = FALSE] + K[fin, ik, drop = FALSE]
+  OkM <- matrix(Ok, nrow(Tm), length(Ok), byrow = TRUE)
+  th <- log(KcS[fin] / sum(Oc)) - log(KkS[fin] / sum(Ok))
+  for (it in 1:200) {
+    Ec <- outer(exp(th), Oc); D <- Ec + OkM; muc <- Tm * Ec / D
+    f <- rowSums(muc) - KcS[fin]; Ii <- rowSums(muc * OkM / D)
+    st <- pmax(pmin(f / Ii, 1), -1); st[!is.finite(st)] <- 0; th <- th - st
+    if (max(abs(st)) < 1e-10) break
+  }
+  Ec <- outer(exp(th), Oc); D <- Ec + OkM; a <- Tm / D                  # control rate per unit Size_Factor
+  Rc <- a * exp(th); Rk <- a                                            # rows = genes: exp(th) recycles down columns
+  w <- (a * Ec) / pmax(Tm, 1e-300)                                      # w_b = mu_cb / T_b
+  I <- rowSums((a * Ec) * (a * OkM) / pmax(Tm, 1e-300))
+  ci <- as.integer(cell); isC <- grepl("^c\\|", levels(cell))[ci]
+  bj <- match(sub("^[ck]\\|", "", levels(cell))[ci], pp$shared)
+  CM <- matrix(isC, sum(fin), nC, byrow = TRUE)
+  MU <- sweep(ifelse(CM, Rc[, bj, drop = FALSE], Rk[, bj, drop = FALSE]), 2, sfc, "*")
+  Ym <- as.matrix(Yc[fin, , drop = FALSE])
+  Wm <- w[, bj, drop = FALSE]; Cm <- ifelse(CM, 1 - Wm, -Wm)
+  H <- MU / Tm[, bj, drop = FALSE] + Cm^2 * MU / I
+  use <- H < 0.99
+  U <- rowSums(ifelse(use, Cm^2 * (Ym - MU)^2 / (1 - pmin(H, 0.99))^2, 0))
+  nd <- rowSums(!use); dropped[fin] <- nd
+  rf <- (U / I^2) / (disp_fit[fin] / I); rf[nd > 0] <- NA_real_; rho[fin] <- rf
+  ok <- fin & is.finite(rho) & rho > 0
+  if (sum(ok) >= 50) {
+    fd <- limma::fitFDist(rho[ok], df1 = dfs); d0 <- fd$df2; s0 <- fd$scale
+    post[ok] <- if (is.finite(d0)) (dfs * rho[ok] + d0 * s0) / (dfs + d0) else s0
+    post[fin & !ok] <- max(1, s0)
+  }
+  stopifnot(all(is.finite(post) & post > 0))
+  out()
 }

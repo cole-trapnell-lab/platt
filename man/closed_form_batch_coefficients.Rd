@@ -9,7 +9,8 @@ closed_form_batch_coefficients(
   term = "perturbation",
   batch_col,
   control_level = "Control",
-  abs_expr_thresh = 0.001
+  abs_expr_thresh = 0.001,
+  embryo_se = TRUE
 )
 }
 \arguments{
@@ -23,6 +24,8 @@ no batch term.}
 \item{control_level}{the control level of \code{term} (the pipeline relabels every control id to "Control").}
 
 \item{abs_expr_thresh}{as in \code{collect_coefficients_for_shrinkage()}.}
+
+\item{embryo_se}{Use the embryo-based standard error (default \code{TRUE}); \code{FALSE} keeps sqrt(phi / I).}
 }
 \value{
 the same structure as \code{closed_form_state_coefficients()}.
@@ -52,5 +55,9 @@ information about the contrast. They take the fit without the batch term (left e
 side would be floored to a different value by contrast_helper and all of them would share one nonzero
 effect that moves the centring), and \code{annotate_empirical_fdr_model()} marks them untested
 (\code{no_shared_batch_umis}) from the \code{n_shared_batches} / \verb{umi_*_shared} columns the DEG table carries.
+
+With \code{embryo_se} (default) the standard error is the embryo-based one: Var(theta) = rho_post phi / I, rho_post
+measured from how the effect moves between embryo pseudobulks in C' (see \code{.embryo_se_ratio()}); both levels'
+standard errors are scaled by sqrt(rho_post), so their quadrature sum carries it.
 }
 \keyword{internal}

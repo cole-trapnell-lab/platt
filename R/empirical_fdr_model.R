@@ -4,8 +4,9 @@
 # expressed genes the shallow perturbation arm misses, producing an excess of
 # low-expression, on-in-control (down) DEG calls that are sampling artifacts,
 # not biology. This module estimates a per-experiment empirical null for the
-# standardized DEG statistic z = shrunken_lfc / shrunken_lfc_se by control-split
-# permutation, learns the null tail as a function of (expression, direction,
+# standardized DEG statistic z = raw_lfc / raw_lfc_se (the unshrunken effect over its embryo-based
+# standard error; z = shrunken_lfc / shrunken_lfc_se before 0.3.0, still available as
+# statistic = "shrunken") by control-split permutation, learns the null tail as a function of (expression, direction,
 # sampling log-ratio), and assigns a per-gene empirical FDR to real DEG calls.
 #
 # Built ONCE PER EXPERIMENT on a cheap stratified subsample, across a small grid
@@ -206,6 +207,11 @@ NULL
 #' @param time_col For "collection_matched": colData column the half-draws are balanced on (`NULL`: not
 #'   balanced).
 #' @param n_draws For "collection_matched": number of fake knockouts.
+#' @param statistic The DEG statistic z the null is built on, and so the one every contrast scored against
+#'   it uses (recorded as the attribute `statistic`, carried by [train_efdr_model()] into the model).
+#'   "unshrunken" (default): the unshrunken effect over its standard error, `raw_lfc / raw_lfc_se` (with a
+#'   collection batch term, the embryo-based standard error; see `closed_form_batch_coefficients()`).
+#'   "shrunken": ashr's posterior mean over its posterior SD, the statistic before 0.3.0.
 #' @param nperm,cores,max_simultaneous_genes,seed,write_dir,verbose Pass-through / control.
 #' @return A tibble with one row per null gene test: cell_group, log_mean_expression, z,
 #'   zero_count_z (the likelihood-ratio z of a gene with no counts in one group, else NA),
@@ -236,9 +242,11 @@ build_empirical_null <- function(cds,
                                  collection_col = batch_col,
                                  collection_sets = NULL,
                                  time_col = "timepoint",
-                                 n_draws = 70L) {
+                                 n_draws = 70L,
+                                 statistic = c("unshrunken", "shrunken")) {
   stopifnot(methods::is(cds, "cell_data_set"))
   null_draws <- match.arg(null_draws)
+  statistic <- match.arg(statistic)
   cd <- SummarizedExperiment::colData(cds)
   cds <- cds[, as.character(cd[[perturbation_col]]) %in% control_ids]
   cd <- SummarizedExperiment::colData(cds)
@@ -327,7 +335,7 @@ build_empirical_null <- function(cds,
       n_pert_cells = as.integer(tapply(.pc == "NULLPERT", .cg, sum)),
       n_ctrl_cells = as.integer(tapply(.pc == "ctrl-inj", .cg, sum)),
       stringsAsFactors = FALSE, row.names = NULL)
-    nd <- .read_null_dir(wd, counts = null_counts) %>%
+    nd <- .read_null_dir(wd, counts = null_counts, statistic = statistic) %>%
       dplyr::left_join(det, by = c("gene_short_name", "cell_group")) %>%
       dplyr::left_join(supp[, c("cell_group", "n_pert_pb")], by = "cell_group") %>%
       dplyr::left_join(arm_cells, by = "cell_group") %>%
@@ -341,6 +349,7 @@ build_empirical_null <- function(cds,
        drop = FALSE]
   })
   if (!is.null(draws)) attr(out, "null_draws") <- draws
+  attr(out, "statistic") <- statistic
   out
 }
 
@@ -494,20 +503,31 @@ build_empirical_null <- function(cds,
   }
 }
 
-.read_null_dir <- function(wd, counts = NULL) {
+# The DEG table columns a statistic is formed from: the effect, then its standard error.
+.efdr_statistic_cols <- function(statistic) {
+  switch(statistic,
+         unshrunken = c("perturb_to_ctrl_raw_lfc", "perturb_to_ctrl_raw_lfc_se"),
+         shrunken   = c("perturb_to_ctrl_shrunken_lfc", "perturb_to_ctrl_shrunken_lfc_se"),
+         stop("unknown statistic '", statistic, "'"))
+}
+
+.read_null_dir <- function(wd, counts = NULL, statistic = c("unshrunken", "shrunken")) {
+  statistic <- match.arg(statistic)
   files <- list.files(wd, "_within_node_degs.csv$", full.names = TRUE)
   if (!length(files)) return(tibble::tibble())
   d <- purrr::map_dfr(files, ~ suppressMessages(readr::read_csv(.x, show_col_types = FALSE)))
   # A gene enters the tail tables with a finite z. A gene with no counts in one group (finite zero_count_z)
-  # is kept for the zero-count null even when ashr shrank it to exactly zero (no z): that null is about
-  # its likelihood-ratio z, which it still has.
+  # is kept for the zero-count null even without a z: that null is about its likelihood-ratio z, which it
+  # still has.
   zc <- if ("zero_count_z" %in% names(d)) suppressWarnings(as.numeric(d$zero_count_z)) else rep(NA_real_, nrow(d))
-  ok_z <- is.finite(d$perturb_to_ctrl_shrunken_lfc) & d$perturb_to_ctrl_shrunken_lfc_se > 0 &
-    is.finite(d$log_mean_expression)
+  cols <- .efdr_statistic_cols(statistic)
+  if (!all(cols %in% names(d))) stop("efdr null: the DEG tables lack ", paste(setdiff(cols, names(d)), collapse = ", "))
+  est <- d[[cols[1]]]; se <- d[[cols[2]]]
+  ok_z <- is.finite(est) & se > 0 & is.finite(d$log_mean_expression)
   ok_z[is.na(ok_z)] <- FALSE
   keep <- ok_z | is.finite(zc)
   d <- d[keep, , drop = FALSE]; ok_z <- ok_z[keep]; d$zero_count_z <- zc[keep]
-  d$z <- ifelse(ok_z, d$perturb_to_ctrl_shrunken_lfc / d$perturb_to_ctrl_shrunken_lfc_se, NA_real_)   # raw magnitude z
+  d$z <- ifelse(ok_z, est[keep] / se[keep], NA_real_)
   # Per-(gene, cell_type) effective count, so the count-calibrated t is calibrated against the
   # same quantity the real DEG is scored on.
   if (!is.null(counts)) {
@@ -725,7 +745,8 @@ efdr_support_from_coldata <- function(coldata,
 #' @param tail_curve Continue each embryo-matched table below its 0.001 floor with a generalised Pareto
 #'   tail (see `.EFDR_CURVE_TAU_U`); stored as `curve` on each knot's model.
 #' @return An `efdr_model`: per-direction 2-D tail surfaces on (egrid x lcgrid) pooled over every
-#'   split (`surf`), plus, when the null carries what they need, `by_embryos` (`knots` and one
+#'   split (`surf`); `statistic`, the DEG statistic the null was built on (its `statistic` attribute; a null
+#'   without one predates the choice and was built on the shrunken statistic); plus, when the null carries what they need, `by_embryos` (`knots` and one
 #'   model per knot, each with its tail `curve`) and `zero_count_null` (the tested null genes with no
 #'   counts in one group: `z` = their likelihood-ratio z, `thin_empty` = whether the empty group is the
 #'   thinner one by cells, `n_pert_pb`).
@@ -744,6 +765,7 @@ train_efdr_model <- function(null, detection = NULL, taus = .EFDR_TAUS,
   nt <- null[tested & !zero, , drop = FALSE]
   model <- .efdr_train_surface(nt, taus = taus, egrid = egrid, lcgrid = lcgrid,
                                we = we, wc = wc, min_n = min_n, max_we = max_we)
+  model$statistic <- if (is.null(attr(null, "statistic"))) "shrunken" else attr(null, "statistic")
   if (by_embryos && "n_pert_pb" %in% names(null)) {
     zt <- nt[is.finite(nt$z), , drop = FALSE]              # the rows the tail tables are trained on
     np <- zt$n_pert_pb
@@ -1018,8 +1040,9 @@ train_efdr_model <- function(null, detection = NULL, taus = .EFDR_TAUS,
 #'
 #' @param model An `efdr_model` from [train_efdr_model()].
 #' @param deg_tbl DEG table with `gene_short_name`, `cell_group`,
-#'   `log_mean_expression`, and either `z` or `perturb_to_ctrl_shrunken_lfc` +
-#'   `perturb_to_ctrl_shrunken_lfc_se`.
+#'   `log_mean_expression`, and either `z` or the columns `statistic` is formed from
+#'   (`perturb_to_ctrl_raw_lfc` + `perturb_to_ctrl_raw_lfc_se`, or `perturb_to_ctrl_shrunken_lfc` +
+#'   `perturb_to_ctrl_shrunken_lfc_se`).
 #' @param arm_cells Per-cell-type arm CELL counts (data.frame with `cell_group`,
 #'   `n_ctrl_cells`, `n_pert_cells`). Supplies the arm-size covariate the tail is
 #'   conditioned on. Genes in cell types with no match fall back to ashr only.
@@ -1049,7 +1072,11 @@ train_efdr_model <- function(null, detection = NULL, taus = .EFDR_TAUS,
 #' @param group_col Column the FDR is computed within (default `cell_group`).
 #' @param fdr_rule How `empirical_p` and `empirical_fdr` are formed. `"tail"` (default): the tail p alone,
 #'   Benjamini-Hochberg within `group_col` over the tested genes; a gene with no defined statistic
-#'   (non-finite z, or posterior SD not positive) or no tail p is not callable (p = 1). `"both"`: the
+#'   (non-finite z, or standard error not positive) or no tail p is not callable (p = 1).
+#' @param statistic The DEG statistic z the tail tables price: "unshrunken" (`raw_lfc / raw_lfc_se`) or
+#'   "shrunken" (`shrunken_lfc / shrunken_lfc_se`). `NULL` (default): the one the model's null was built on
+#'   (`model$statistic`; a model without it is "shrunken"). Naming a different one is an error, since the
+#'   tables would price a statistic they were not trained on. `"both"`: the
 #'   previous rule, which also required ashr's s-value (see Details).
 #' @return `deg_tbl` with added `empirical_p`, `empirical_fdr` and `statistic_undefined`.
 #' @section Tail p, by embryos and for zero-count genes: When the model has embryo-matched tables
@@ -1080,8 +1107,19 @@ annotate_empirical_fdr_model <- function(model, deg_tbl, log_ratio = NULL, detec
                                          min_pseudobulks = .EFDR_MIN_PB,
                                          gates = .EFDR_DEFAULT_GATES,
                                          min_replicate_embryos = .EFDR_MIN_REP_EMB,
-                                         group_col = "cell_group", fdr_rule = c("tail", "both")) {
+                                         group_col = "cell_group", fdr_rule = c("tail", "both"),
+                                         statistic = NULL) {
   fdr_rule <- match.arg(fdr_rule)
+  model_statistic <- if (is.null(model$statistic)) "shrunken" else model$statistic
+  if (is.null(statistic)) statistic <- model_statistic
+  statistic <- match.arg(statistic, c("unshrunken", "shrunken"))
+  if (statistic != model_statistic)
+    stop("annotate_empirical_fdr_model: statistic '", statistic, "' but the model's null was built on '",
+         model_statistic, "'")
+  stat_cols <- .efdr_statistic_cols(statistic)
+  if (!"z" %in% names(deg_tbl) && !all(stat_cols %in% names(deg_tbl)))
+    stop("annotate_empirical_fdr_model: the DEG table has no z and lacks ",
+         paste(setdiff(stat_cols, names(deg_tbl)), collapse = ", "))
   gates <- setdiff(as.character(gates), c("", NA_character_))
   if (length(bad <- setdiff(gates, .EFDR_GATES)))
     stop("unknown gate(s): ", paste(bad, collapse = ", "),
@@ -1119,11 +1157,10 @@ annotate_empirical_fdr_model <- function(model, deg_tbl, log_ratio = NULL, detec
   out <- deg_tbl %>%
     dplyr::mutate(
       z = if ("z" %in% names(.)) .data$z
-          else .data$perturb_to_ctrl_shrunken_lfc / .data$perturb_to_ctrl_shrunken_lfc_se,
-      # no finite statistic (or no positive posterior SD): nothing to price, so never callable
+          else .data[[stat_cols[1]]] / .data[[stat_cols[2]]],
+      # no finite statistic (or no positive standard error): nothing to price, so never callable
       statistic_undefined = !is.finite(.data$z) |
-        (if ("perturb_to_ctrl_shrunken_lfc_se" %in% names(.)) !(.data$perturb_to_ctrl_shrunken_lfc_se > 0) %in% TRUE
-         else FALSE),
+        (if (stat_cols[2] %in% names(.)) !(.data[[stat_cols[2]]] > 0) %in% TRUE else FALSE),
       .a = abs(.data$z),
       # thin arm = the smaller of the two arms; its cell count is the tail covariate.
       thin_arm_cells = pmin(.data$n_ctrl_cells, .data$n_pert_cells),
@@ -1358,6 +1395,7 @@ annotate_empirical_fdr_model <- function(model, deg_tbl, log_ratio = NULL, detec
     n_tail_curve          = if (length(model$taus)) sum(out$p_tail < 1 - max(model$taus) - 1e-12, na.rm = TRUE) else 0L,
     n_statistic_undefined = sum(out$statistic_undefined, na.rm = TRUE),
     fdr_rule              = fdr_rule,
+    statistic             = statistic,
     stringsAsFactors = FALSE)
   out
 }

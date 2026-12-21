@@ -16,15 +16,17 @@ annotate_empirical_fdr_model(
   gates = .EFDR_DEFAULT_GATES,
   min_replicate_embryos = .EFDR_MIN_REP_EMB,
   group_col = "cell_group",
-  fdr_rule = c("tail", "both")
+  fdr_rule = c("tail", "both"),
+  statistic = NULL
 )
 }
 \arguments{
 \item{model}{An \code{efdr_model} from \code{\link[=train_efdr_model]{train_efdr_model()}}.}
 
 \item{deg_tbl}{DEG table with \code{gene_short_name}, \code{cell_group},
-\code{log_mean_expression}, and either \code{z} or \code{perturb_to_ctrl_shrunken_lfc} +
-\code{perturb_to_ctrl_shrunken_lfc_se}.}
+\code{log_mean_expression}, and either \code{z} or the columns \code{statistic} is formed from
+(\code{perturb_to_ctrl_raw_lfc} + \code{perturb_to_ctrl_raw_lfc_se}, or \code{perturb_to_ctrl_shrunken_lfc} +
+\code{perturb_to_ctrl_shrunken_lfc_se}).}
 
 \item{log_ratio}{Deprecated / ignored (the tail is conditioned on the actual
 per-cell-type arm cell count, not a single global sampling ratio).}
@@ -63,7 +65,12 @@ least one arm for the \code{not_replicated} gate to pass it (default
 
 \item{fdr_rule}{How \code{empirical_p} and \code{empirical_fdr} are formed. \code{"tail"} (default): the tail p alone,
 Benjamini-Hochberg within \code{group_col} over the tested genes; a gene with no defined statistic
-(non-finite z, or posterior SD not positive) or no tail p is not callable (p = 1). \code{"both"}: the
+(non-finite z, or standard error not positive) or no tail p is not callable (p = 1).}
+
+\item{statistic}{The DEG statistic z the tail tables price: "unshrunken" (\code{raw_lfc / raw_lfc_se}) or
+"shrunken" (\code{shrunken_lfc / shrunken_lfc_se}). \code{NULL} (default): the one the model's null was built on
+(\code{model$statistic}; a model without it is "shrunken"). Naming a different one is an error, since the
+tables would price a statistic they were not trained on. \code{"both"}: the
 previous rule, which also required ashr's s-value (see Details).}
 }
 \value{

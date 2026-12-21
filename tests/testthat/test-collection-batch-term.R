@@ -26,7 +26,7 @@ make_batch_pb_cds <- function(ng = 120, seed = 3) {
 test_that("batch-term fit matches glm's estimate and the quasi-Poisson standard error", {
   skip_if_not_installed("monocle3")
   cds <- make_batch_pb_cds()
-  cf <- platt:::closed_form_batch_coefficients(cds, term = "perturbation", batch_col = "collection_batch")
+  cf <- platt:::closed_form_batch_coefficients(cds, term = "perturbation", batch_col = "collection_batch", embryo_se = FALSE)
   Y <- as.matrix(SingleCellExperiment::counts(cds)); cd <- as.data.frame(SummarizedExperiment::colData(cds))
   cd$perturbation <- factor(cd$perturbation, levels = c("Control", "KO"))
   for (g in c("g1", "g5", "g30", "g77")) {
@@ -50,7 +50,7 @@ test_that("one shared batch gives the pooled fit's contrast; genes with no share
   skip_if_not_installed("monocle3")
   cds <- make_batch_pb_cds()
   one <- cds[, SummarizedExperiment::colData(cds)$collection_batch == "b1"]
-  cb <- platt:::closed_form_batch_coefficients(one, term = "perturbation", batch_col = "collection_batch")
+  cb <- platt:::closed_form_batch_coefficients(one, term = "perturbation", batch_col = "collection_batch", embryo_se = FALSE)
   po <- platt:::closed_form_state_coefficients(one, term = "perturbation")
   both <- Matrix::rowSums(SingleCellExperiment::counts(one)[, SummarizedExperiment::colData(one)$perturbation == "KO"]) > 0 &
     Matrix::rowSums(SingleCellExperiment::counts(one)[, SummarizedExperiment::colData(one)$perturbation == "Control"]) > 0
@@ -144,4 +144,84 @@ test_that("collection-matched draws copy a knockout's collections and take half 
   # reproducible
   expect_identical(dr, platt:::.efdr_collection_matched_draws(cd, "embryo_ID", "collection_batch", "timepoint", sets, n_draws = 40, seed = 42))
   expect_error(platt:::.efdr_collection_matched_draws(cd, "embryo_ID", "collection_batch", "timepoint", list(), 5), "collection_sets")
+})
+
+test_that("embryo-based standard error is glm's leverage-corrected sandwich, moderated across genes", {
+  skip_if_not_installed("monocle3")
+  cds <- make_batch_pb_cds(ng = 200)
+  qp <- platt:::closed_form_batch_coefficients(cds, term = "perturbation", batch_col = "collection_batch", embryo_se = FALSE)
+  em <- platt:::closed_form_batch_coefficients(cds, term = "perturbation", batch_col = "collection_batch")
+  pp <- platt:::.contrast_batch_parts(cds, "perturbation", "collection_batch")
+  es <- platt:::.embryo_se_ratio(SingleCellExperiment::counts(cds), SummarizedExperiment::colData(cds)$Size_Factor, pp, qp$disp_fit)
+  # the default scales both levels' standard errors by sqrt(rho_post); the effect is unchanged
+  expect_equal(em$stdev.unscaled, qp$stdev.unscaled * sqrt(es$rho_post))
+  expect_equal(em$coefficients, qp$coefficients)
+  # the unmoderated variance rho * phi / I is the HC3 sandwich of the Poisson glm over the shared collections
+  Y <- as.matrix(SingleCellExperiment::counts(cds)); cd <- as.data.frame(SummarizedExperiment::colData(cds))
+  inC <- cd$collection_batch %in% pp$shared
+  for (g in c("g1", "g5", "g30", "g77")) {
+    expect_true(is.finite(es$rho[match(g, rownames(Y))]))
+    d <- data.frame(y = Y[g, inC], ko = as.numeric(cd$perturbation[inC] == "KO"), b = factor(cd$collection_batch[inC]),
+                    sf = cd$Size_Factor[inC])
+    fit <- stats::glm(y ~ 0 + b + ko, family = stats::poisson(), offset = log(sf), data = d,
+                      control = stats::glm.control(epsilon = 1e-14, maxit = 100))
+    X <- stats::model.matrix(fit); h <- stats::hatvalues(fit); r <- d$y - stats::fitted(fit)
+    B <- solve(crossprod(X * sqrt(stats::fitted(fit))))
+    V <- B %*% crossprod(X * (r / (1 - h))) %*% B
+    i <- match(g, rownames(Y))
+    I <- 1 / B["ko", "ko"]
+    expect_equal(unname(es$rho[i] * qp$disp_fit[i] / I), V["ko", "ko"], tolerance = 1e-6)
+  }
+  # moderation: rho_post lies between rho and the prior scale
+  ok <- is.finite(es$rho)
+  expect_true(all(es$rho_post[ok] >= pmin(es$rho[ok], es$prior_scale) - 1e-12 &
+                  es$rho_post[ok] <= pmax(es$rho[ok], es$prior_scale) + 1e-12))
+  # genes with no counts in the shared collections on one side keep the fit's standard error
+  noinfo <- !(rowSums(Y[, inC & cd$perturbation == "KO"]) > 0 & rowSums(Y[, inC & cd$perturbation == "Control"]) > 0)
+  expect_true(all(es$rho_post[noinfo] == 1))
+})
+
+test_that("embryo-based standard error: a gene whose effect rests on one embryo falls back, never collapses", {
+  skip_if_not_installed("monocle3")
+  cds <- make_batch_pb_cds(ng = 200)
+  cd <- SummarizedExperiment::colData(cds)
+  # keep one knockout embryo in b1; genes g15-g24 have counts only in b1, where that embryo alone sets their
+  # effect (leverage 1, residual 0): the plain sandwich would be 0 for them
+  drop <- which(cd$perturbation == "KO" & cd$collection_batch == "b1")[-1]
+  cds <- cds[, -drop]; cd <- SummarizedExperiment::colData(cds)
+  Y <- as.matrix(SingleCellExperiment::counts(cds)); Y[15:24, cd$collection_batch %in% c("b2", "b3")] <- 0
+  Y[15:24, cd$collection_batch == "b1"] <- Y[15:24, cd$collection_batch == "b1"] + 3L
+  SingleCellExperiment::counts(cds) <- methods::as(Y, "CsparseMatrix")
+  qp <- platt:::closed_form_batch_coefficients(cds, term = "perturbation", batch_col = "collection_batch", embryo_se = FALSE)
+  pp <- platt:::.contrast_batch_parts(cds, "perturbation", "collection_batch")
+  es <- platt:::.embryo_se_ratio(SingleCellExperiment::counts(cds), cd$Size_Factor, pp, qp$disp_fit)
+  expect_true(is.finite(es$prior_scale))
+  expect_true(all(is.na(es$rho[15:24])))
+  expect_equal(es$rho_post[15:24], rep(max(1, es$prior_scale), 10))
+})
+
+test_that("the empirical null's statistic travels with the model and must match the annotation", {
+  null <- tibble::tibble(gene_short_name = paste0("g", 1:400), cell_group = "ct", log_mean_expression = -2,
+                         z = stats::rnorm(400), n_pert_cells = 50, n_ctrl_cells = 500, tested = TRUE)
+  m_old <- suppressMessages(train_efdr_model(null, by_embryos = FALSE))
+  expect_identical(m_old$statistic, "shrunken")                    # a null without the attribute predates the choice
+  attr(null, "statistic") <- "unshrunken"
+  m <- suppressMessages(train_efdr_model(null, by_embryos = FALSE))
+  expect_identical(m$statistic, "unshrunken")
+  deg <- tibble::tibble(gene_short_name = c("a", "b"), id = c("a", "b"), cell_group = "ct", log_mean_expression = -2,
+                        perturb_to_ctrl_raw_lfc = c(3, 0.1), perturb_to_ctrl_raw_lfc_se = c(0.5, 0.5),
+                        perturb_to_ctrl_shrunken_lfc = c(0, 0), perturb_to_ctrl_shrunken_lfc_se = c(0.5, 0.5),
+                        perturb_to_ctrl_p_value = 0.5, n_pert_cells = 50, n_ctrl_cells = 500)
+  out <- suppressMessages(annotate_empirical_fdr_model(m, deg, gates = character()))
+  expect_equal(out$z, c(6, 0.2))                                    # raw_lfc / raw_lfc_se
+  expect_identical(attr(out, "efdr_stats")$statistic, "unshrunken")
+  expect_error(suppressMessages(annotate_empirical_fdr_model(m, deg, gates = character(), statistic = "shrunken")),
+               "built on 'unshrunken'")
+  old <- suppressMessages(annotate_empirical_fdr_model(m_old, deg, gates = character()))
+  expect_equal(old$z, c(0, 0))                                      # shrunken_lfc / shrunken_lfc_se
+  # a standard error that is not positive leaves the statistic undefined
+  bad <- dplyr::mutate(deg, perturb_to_ctrl_raw_lfc_se = c(0, 0.5))
+  expect_equal(suppressMessages(annotate_empirical_fdr_model(m, bad, gates = character()))$statistic_undefined, c(TRUE, FALSE))
+  expect_error(suppressMessages(annotate_empirical_fdr_model(m, dplyr::select(deg, -perturb_to_ctrl_raw_lfc_se), gates = character())),
+               "lacks perturb_to_ctrl_raw_lfc_se")
 })

@@ -47,7 +47,8 @@ tail (see \code{.EFDR_CURVE_TAU_U}); stored as \code{curve} on each knot's model
 }
 \value{
 An \code{efdr_model}: per-direction 2-D tail surfaces on (egrid x lcgrid) pooled over every
-split (\code{surf}), plus, when the null carries what they need, \code{by_embryos} (\code{knots} and one
+split (\code{surf}); \code{statistic}, the DEG statistic the null was built on (its \code{statistic} attribute; a null
+without one predates the choice and was built on the shrunken statistic); plus, when the null carries what they need, \code{by_embryos} (\code{knots} and one
 model per knot, each with its tail \code{curve}) and \code{zero_count_null} (the tested null genes with no
 counts in one group: \code{z} = their likelihood-ratio z, \code{thin_empty} = whether the empty group is the
 thinner one by cells, \code{n_pert_pb}).

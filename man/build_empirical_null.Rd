@@ -28,7 +28,8 @@ build_empirical_null(
   collection_col = batch_col,
   collection_sets = NULL,
   time_col = "timepoint",
-  n_draws = 70L
+  n_draws = 70L,
+  statistic = c("unshrunken", "shrunken")
 )
 }
 \arguments{
@@ -83,6 +84,12 @@ collection batches holding that knockout's embryos.}
 balanced).}
 
 \item{n_draws}{For "collection_matched": number of fake knockouts.}
+
+\item{statistic}{The DEG statistic z the null is built on, and so the one every contrast scored against
+it uses (recorded as the attribute \code{statistic}, carried by \code{\link[=train_efdr_model]{train_efdr_model()}} into the model).
+"unshrunken" (default): the unshrunken effect over its standard error, \code{raw_lfc / raw_lfc_se} (with a
+collection batch term, the embryo-based standard error; see \code{closed_form_batch_coefficients()}).
+"shrunken": ashr's posterior mean over its posterior SD, the statistic before 0.3.0.}
 }
 \value{
 A tibble with one row per null gene test: cell_group, log_mean_expression, z,
