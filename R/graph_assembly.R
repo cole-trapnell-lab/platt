@@ -1443,6 +1443,21 @@ compare_ko_to_wt_at_timepoint <- function(tp, perturbation_ccm, wt_pred_df, ko_p
   return(compare_abundances(perturbation_ccm, cond_wt, cond_ko))
 }
 
+# Candidate rows for estimate_loss_timing()'s loss and gain summaries: a cell group at a timepoint where it is present
+# in the wild type, with the knockout change beyond the threshold in that direction. Rows with |delta| <= thresh are
+# neither. (The gain rule used to be delta > -abs(thresh), which at thresh > 0 also took no-change and small-loss
+# rows; with the summary's two-sided p-value a cell group with only small, precise losses could be called "gained".
+# Identical at the default thresh = 0.)
+#' @noRd
+flag_changes_when_present <- function(changes_when_present_in_wt, delta_log_abund_loss_thresh = 0) {
+  thresh <- abs(delta_log_abund_loss_thresh)
+  changes_when_present_in_wt %>%
+    dplyr::mutate(
+      is_lost_when_present = present_in_log_abund_window & delta_log_abund_when_present < -thresh,
+      is_gained_when_present = present_in_log_abund_window & delta_log_abund_when_present > thresh
+    )
+}
+
 #'
 #' @noRd
 estimate_loss_timing <- function(perturbation_ccm,
@@ -1519,8 +1534,7 @@ estimate_loss_timing <- function(perturbation_ccm,
       delta_q_value = ifelse(is.na(delta_q_value), 1, delta_q_value),
       delta_log_abund_when_present = ifelse(is.na(delta_log_abund_when_present), 0, delta_log_abund_when_present)
     ) %>%
-    mutate(is_lost_when_present = present_in_log_abund_window & delta_log_abund_when_present < -abs(delta_log_abund_loss_thresh)) %>%
-    mutate(is_gained_when_present = present_in_log_abund_window & delta_log_abund_when_present > -abs(delta_log_abund_loss_thresh))
+    flag_changes_when_present(delta_log_abund_loss_thresh)
   # loss_when_present_in_wt = loss_when_present_in_wt %>% group_by(cell_group) %>% slice_min(peak_wt_time, n=1, with_ties=with_ties)
 
 
