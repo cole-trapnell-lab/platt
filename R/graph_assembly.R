@@ -1833,10 +1833,34 @@ collect_perturb_effects <- function(perturbation_ccm,
   return(perturb_effect_summary)
 }
 
+# Loss and gain calls for assess_perturbation_effects(): one correction over every perturbation and cell group (the
+# rows of `perturbs`), from the raw p-values; calls are q < q_val. The default "none" calls on the raw p-value, as
+# since 830539a (March 2025). (This used to Bonferroni-adjust estimate_loss_timing()'s already Bonferroni-adjusted
+# q-values, then call on the raw p-value, so neither correction counted.) Missing p-values get q = 1, are never
+# called, and are not counted as tests.
+#' @noRd
+adjust_perturb_effect_calls <- function(perturbs, q_val, p_adjust_method = "none") {
+  p_adjust_method <- match.arg(p_adjust_method, stats::p.adjust.methods)
+  perturbs %>%
+    dplyr::mutate(
+      loss_when_present_q_val = stats::p.adjust(loss_when_present_p_value, method = p_adjust_method),
+      loss_when_present_q_val = ifelse(is.na(loss_when_present_q_val), 1, loss_when_present_q_val),
+      is_lost_when_present = loss_when_present_q_val < q_val,
+      gain_when_present_q_val = stats::p.adjust(gain_when_present_p_value, method = p_adjust_method),
+      gain_when_present_q_val = ifelse(is.na(gain_when_present_q_val), 1, gain_when_present_q_val),
+      is_gained_when_present = gain_when_present_q_val < q_val
+    )
+}
+
 #' Assess the cell type gains and losses following a perturbation.
 #'
 #' Returns a table of summary stats for gains and losses that's used to assemble
 #' the cell types into a depencency graph
+#'
+#' @param p_adjust_method How the loss and gain calls are corrected for multiple testing, as one global correction
+#'   over every perturbation and cell group: any `stats::p.adjust()` method. The default `"none"` calls on the raw
+#'   `*_when_present_p_value` (`< q_val`), as since 830539a (March 2025). `*_when_present_q_val` holds the corrected
+#'   value the calls use; with `"none"` that is the raw p-value.
 #'
 #' @export
 assess_perturbation_effects <- function(perturbation_ccm_tbl,
@@ -1850,7 +1874,9 @@ assess_perturbation_effects <- function(perturbation_ccm_tbl,
                                         log_abund_detection_thresh = -5,
                                         min_lfc = 0,
                                         verbose = FALSE,
-                                        newdata = tibble()) {
+                                        newdata = tibble(),
+                                        p_adjust_method = "none") {
+  p_adjust_method <- match.arg(p_adjust_method, stats::p.adjust.methods)
   perturbation_ccm_tbl <- perturbation_ccm_tbl %>%
     dplyr::mutate(perturb_summary_tbl = purrr::map2(
       .f = purrr::possibly(
@@ -1872,19 +1898,11 @@ assess_perturbation_effects <- function(perturbation_ccm_tbl,
     filter(!is.na(perturb_summary_tbl)) %>%
     dplyr::select(perturb_name, perturb_summary_tbl)
 
-  # Start from the q values, as these are already corrected for the number of cell types in the model
   perturbs <- perturbs %>%
     filter(!is.na(perturb_summary_tbl)) %>%
     tidyr::unnest(cols = c(perturb_summary_tbl)) %>%
     ungroup() %>%
-    mutate(
-      loss_when_present_q_val = p.adjust(loss_when_present_q_val, method = "bonferroni"),
-      loss_when_present_q_val = ifelse(is.na(loss_when_present_q_val), 1, loss_when_present_q_val),
-      is_lost_when_present = loss_when_present_p_value < q_val,
-      gain_when_present_q_val = p.adjust(gain_when_present_q_val, method = "bonferroni"),
-      gain_when_present_q_val = ifelse(is.na(gain_when_present_q_val), 1, gain_when_present_q_val),
-      is_gained_when_present = gain_when_present_p_value < q_val
-    )
+    adjust_perturb_effect_calls(q_val = q_val, p_adjust_method = p_adjust_method)
   perturbs <- perturbs %>% tidyr::nest(perturb_summary_tbl = !perturb_name)
 
   perturbation_ccm_tbl$perturb_summary_tbl <- NULL
@@ -1902,6 +1920,8 @@ assess_perturbation_effects <- function(perturbation_ccm_tbl,
 #' must have a perturbation model with a unique name.
 #'
 #' The function returns a state graph with edges annotated by the level of support from the perturbations.
+#' @param p_adjust_method Multiple-testing correction for the loss and gain calls; passed to
+#'   `assess_perturbation_effects()`. Default `"none"` (raw p-values).
 #' @export
 assemble_transition_graph_from_perturbations <- function(ref_ccs,
                                                          timeseries_graph,
@@ -1921,7 +1941,8 @@ assemble_transition_graph_from_perturbations <- function(ref_ccs,
                                                          verbose = FALSE,
                                                          edge_allowlist = NULL,
                                                          edge_denylist = NULL,
-                                                         newdata = tibble()) {
+                                                         newdata = tibble(),
+                                                         p_adjust_method = "none") {
   # Temporarily set the number of threads OpenMP & the BLAS library can use to be 1
   # old_omp_num_threads = single_thread_omp()
   # old_blas_num_threads = single_thread_blas()
@@ -1948,7 +1969,8 @@ assemble_transition_graph_from_perturbations <- function(ref_ccs,
         log_abund_detection_thresh = log_abund_detection_thresh,
         min_lfc = min_pathfinding_lfc,
         verbose = verbose,
-        newdata = newdata
+        newdata = newdata,
+        p_adjust_method = p_adjust_method
       )
     }
 
