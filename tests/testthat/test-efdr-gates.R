@@ -66,7 +66,7 @@ test_that("the default policy gates on power per call, not on arm size", {
   expect_lt(ep(out, "complete_depletion"), 0.05)
 
   st <- attr(out, "efdr_stats")
-  expect_equal(st$gates_applied, "too_few_embryos,not_replicated,too_few_cells,no_shared_batch_umis")
+  expect_equal(st$gates_applied, "too_few_embryos,not_replicated,too_few_cells,no_shared_batch_umis,controls_lack_expression")
   expect_true(is.na(st$min_arm_cells_K))     # K is not located unless flat_cell_floor is on
   expect_equal(st$min_replicate_embryos, 2L)
   expect_equal(st$n_gate_not_replicated, 2L) # one_embryo and absent_both

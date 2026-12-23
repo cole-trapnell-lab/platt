@@ -107,6 +107,49 @@ test_that("annotate_empirical_fdr_model prices each cell type with its depth bin
                "no tables by depth")
 })
 
+test_that("controls_lack_expression stops a whole test whose controls-empty share exceeds every null test", {
+  # the null's largest share of tested genes counted in the fake and absent from the controls (zero_count_z > 0)
+  nul <- data.frame(split_rep = rep(1:2, each = 10), log_ratio = 0, thin_copy = 1L, cell_group = "ct1",
+                    zero_count_z = c(rep(2, 2), rep(NA, 8), rep(2, 5), rep(-2, 2), rep(NA, 3)),
+                    tested = c(rep(TRUE, 10), rep(TRUE, 8), FALSE, FALSE))
+  expect_equal(.efdr_controls_empty_max(nul, nul$tested), 5 / 8)        # draw 2: 5 of its 8 tested genes
+  expect_null(.efdr_controls_empty_max(nul[, setdiff(names(nul), "zero_count_z")], nul$tested))
+  # recorded over every copy, as drawn or thinned, and shared by every bin
+  tn <- thinned_null_fixture()
+  tn$zero_count_z[tn$cell_group == "ct1" & tn$thin_level < 1] <- 3   # one thinned test: all knockout-only
+  m <- suppressMessages(train_efdr_model_by_depth(tn, min_tested = 5000))
+  expect_equal(m$controls_empty_max, 1)
+  for (b in names(m$by_depth$models)) expect_equal(m$by_depth$models[[b]]$controls_empty_max, 1)
+  # annotation: ctA's tested genes are 60% knockout-only, above a maximum of 0.5; ctB's 10%
+  m$controls_empty_max <- 0.5
+  for (b in names(m$by_depth$models)) m$by_depth$models[[b]]$controls_empty_max <- 0.5
+  set.seed(5); n <- 400
+  deg <- tibble::tibble(gene_short_name = paste0("g", 1:n), id = paste0("g", 1:n),
+                        cell_group = rep(c("ctA", "ctB"), each = n / 2), log_mean_expression = runif(n, -6, 0),
+                        perturb_to_ctrl_shrunken_lfc = rnorm(n) * 3, perturb_to_ctrl_shrunken_lfc_se = 1,
+                        perturb_to_ctrl_p_value = runif(n),
+                        zero_count_z = c(ifelse(seq_len(n / 2) <= 0.6 * n / 2, 8, NA), ifelse(seq_len(n / 2) <= 0.1 * n / 2, 8, NA)))
+  supp <- data.frame(cell_group = c("ctA", "ctB"), n_pert_pb = 8, n_ctrl_pb = 80, n_pert_cells = 240, n_ctrl_cells = 4000)
+  depth <- data.frame(cell_group = c("ctA", "ctB"), depth = 0.9)
+  on  <- suppressMessages(annotate_empirical_fdr_model(m, deg, support = supp, arm_cells = supp, depth = depth,
+                                                       gates = "controls_lack_expression"))
+  off <- suppressMessages(annotate_empirical_fdr_model(m, deg, support = supp, arm_cells = supp, depth = depth,
+                                                       gates = character(0)))
+  a <- on$cell_group == "ctA"
+  expect_true(any(off$empirical_fdr[a] <= 0.05))                        # ctA had calls
+  expect_true(all(on$gate_reason[a] == "controls_lack_expression"))
+  expect_true(all(on$empirical_p[a] == 1) && all(on$empirical_fdr[a] == 1))
+  expect_equal(on$empirical_fdr[!a], off$empirical_fdr[!a])               # ctB untouched
+  expect_true(all(is.na(on$gate_reason[!a])))
+  expect_equal(attr(on, "efdr_stats")$n_gate_controls_lack_expression, n / 2)
+  # a model without the maximum never fires the gate
+  m$controls_empty_max <- NULL
+  for (b in names(m$by_depth$models)) m$by_depth$models[[b]]$controls_empty_max <- NULL
+  none <- suppressMessages(annotate_empirical_fdr_model(m, deg, support = supp, arm_cells = supp, depth = depth,
+                                                        gates = "controls_lack_expression"))
+  expect_equal(none$empirical_fdr, off$empirical_fdr)
+})
+
 test_that("build_empirical_null(fit_splits): its pieces, in split order, are the whole null", {
   skip_on_cran()
   skip_if_not_installed("monocle3")

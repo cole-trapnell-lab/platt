@@ -38,6 +38,13 @@ changes stay ashr's.
   UMIs in one group, which sit at that group's floor value, could set the
   median and shift every effect in the cell type. Contrasts given no UMIs (the
   cell-state-graph contrasts) centre as before.
+* New default gate `controls_lack_expression`: a whole cell type test is
+  stopped when a larger share of its tested genes have counts in the knockout
+  and none in the controls than in any test of the null (any fake knockout,
+  cell type, thinned copy, number of cells or embryos). `train_efdr_model()`
+  and `train_efdr_model_by_depth()` record that maximum as
+  `model$controls_empty_max`; a model trained before it was recorded never
+  fires the gate. New `efdr_stats` count `n_gate_controls_lack_expression`.
 
 ## New options (off unless asked for)
 

@@ -93,6 +93,7 @@ NULL
                  "loss_from_trace",        # DOWN call detected in <MIN_SRC_DET of control cells
                  "too_few_cells",          # thinner arm not powered to see THIS gene (expected < 3)
                  "no_shared_batch_umis",   # batch-term fit: no UMIs in the batches holding both arms
+                 "controls_lack_expression", # whole test: more knockout-only genes than any null test had
                  "flat_cell_floor")        # legacy: thinner arm below the per-experiment floor K
 
 # The gates applied unless a caller says otherwise -- three rules.
@@ -105,6 +106,12 @@ NULL
 #                    n_shared_batches, umi_pert_shared, umi_ctrl_shared): no batch holds both arms, or
 #                    the gene has no UMIs in those that do, so the fit has no information about it.
 #                    Never fires on a table without those columns. Not applied to the null.
+#   controls_lack_expression  a whole cell type test: a larger share of its tested genes have counts in the
+#                    knockout and none in the controls than in any test of the null (any fake knockout, cell
+#                    type, thinned copy, number of cells or embryos; model$controls_empty_max). The knockout's
+#                    cells of this type then express what the controls' cells of the same type never show, so
+#                    the test does not compare like with like. Needs zero_count_z in the table; never fires
+#                    with a model trained before the maximum was recorded. Not applied to the null.
 #
 # The previous policy's other five gates are off by default, each subsumed:
 #   not_detected_anywhere  a gene in >=2 embryos of either arm necessarily has counts somewhere.
@@ -122,7 +129,8 @@ NULL
 # All five remain selectable, so the previous policy is reproducible for back-comparison:
 #   gates = c("too_few_embryos", "not_detected_anywhere", "gain_from_zero", "gain_no_counts",
 #             "loss_from_trace", "flat_cell_floor")
-.EFDR_DEFAULT_GATES <- c("too_few_embryos", "not_replicated", "too_few_cells", "no_shared_batch_umis")
+.EFDR_DEFAULT_GATES <- c("too_few_embryos", "not_replicated", "too_few_cells", "no_shared_batch_umis",
+                         "controls_lack_expression")
 
 .EFDR_MIN_REP_EMB <- 2L
 
@@ -993,7 +1001,22 @@ train_efdr_model <- function(null, detection = NULL, taus = .EFDR_TAUS,
   }
   zc <- .efdr_zero_count_null(null, tested)
   if (!is.null(zc)) model$zero_count_null <- zc
+  ce <- .efdr_controls_empty_max(null, tested)
+  if (!is.null(ce)) model$controls_empty_max <- ce
   model
+}
+
+# The largest share, over the null's tests (one fake knockout's cell type, in one copy), of tested genes with
+# counts in the fake knockout and none in the controls (zero_count_z > 0). The controls_lack_expression gate
+# stops a real test whose share is larger. NULL when the null lacks the columns or has no test.
+.efdr_controls_empty_max <- function(null, tested) {
+  if (!all(c("zero_count_z", "cell_group") %in% names(null)) || !any(tested)) return(NULL)
+  key <- intersect(c("split_rep", "log_ratio", "thin_copy", "cell_group"), names(null))
+  ce <- tested & is.finite(null$zero_count_z) & null$zero_count_z > 0
+  g <- dplyr::group_indices(dplyr::group_by(as.data.frame(null)[, key, drop = FALSE], dplyr::across(dplyr::all_of(key))))
+  n <- tabulate(g[tested], nbins = max(g)); k <- tabulate(g[ce], nbins = max(g))
+  if (!any(n > 0)) return(NULL)
+  max(k[n > 0] / n[n > 0])
 }
 
 # The zero-count null: the tested null genes with no counts in one group (see train_efdr_model). NULL when the
@@ -1047,9 +1070,12 @@ train_efdr_model_by_depth <- function(null, min_tested = .EFDR_DEPTH_MIN_TESTED,
     reads[[i]] <- if (!is.null(models[[bins[i]]])) bins[i] else reads[[min(length(bins), i + 1L)]]
   zc <- .efdr_zero_count_null(null[null$thin_level >= 1, , drop = FALSE], tested[null$thin_level >= 1])
   for (b in names(models)) models[[b]]$zero_count_null <- zc
+  # The controls-empty maximum is taken over every copy, as drawn or thinned, and shared by every bin.
+  ce <- .efdr_controls_empty_max(null, tested)
+  for (b in names(models)) models[[b]]$controls_empty_max <- ce
   message(sprintf("[efdr] tables by depth: %s", paste(sprintf("%s: %d tested null genes%s", bins, n_tested,
     ifelse(reads == bins, "", sprintf(" (reads %s)", reads))), collapse = "; ")))
-  structure(list(statistic = stat, zero_count_null = zc, thin_copies = attr(null, "thin_copies"),
+  structure(list(statistic = stat, zero_count_null = zc, controls_empty_max = ce, thin_copies = attr(null, "thin_copies"),
                  by_depth = list(bins = bins, models = models, reads = reads, n_tested = n_tested,
                                  min_tested = min_tested)),
             class = "efdr_model")
@@ -1315,9 +1341,11 @@ train_efdr_model_by_depth <- function(null, min_tested = .EFDR_DEPTH_MIN_TESTED,
 #'   per-cell-type arm cell count, not a single global sampling ratio).
 #' @param gates Character vector of the uncallability gates to APPLY, from
 #'   `.EFDR_GATES`. Defaults to `.EFDR_DEFAULT_GATES` = `too_few_embryos`,
-#'   `not_replicated`, `too_few_cells`, `no_shared_batch_umis` (the last fires only on a table from a fit
+#'   `not_replicated`, `too_few_cells`, `no_shared_batch_umis` (fires only on a table from a fit
 #'   with a collection batch term, which carries `n_shared_batches`, `umi_pert_shared` and
-#'   `umi_ctrl_shared`). The previous policy's other five gates
+#'   `umi_ctrl_shared`) and `controls_lack_expression` (stops a whole cell type test whose share of tested
+#'   genes counted in the knockout and absent from the controls exceeds every test of the null,
+#'   `model$controls_empty_max`; needs `zero_count_z`). The previous policy's other five gates
 #'   (`not_detected_anywhere`, `gain_from_zero`, `gain_no_counts`,
 #'   `loss_from_trace`, and `flat_cell_floor`, the retired per-experiment cell
 #'   floor K) are off by default because each is subsumed; pass them explicitly
@@ -1605,6 +1633,22 @@ annotate_empirical_fdr_model <- function(model, deg_tbl, log_ratio = NULL, detec
       (out$n_shared_batches == 0 | (out$umi_pert_shared + out$umi_ctrl_shared) %in% 0)
   if (on("no_shared_batch_umis")) out$empirical_p[no_shared_gate] <- 1
   if (on("no_shared_batch_umis")) out$gate_reason <- note_gate(out$gate_reason, no_shared_gate, "no_shared_batch_umis")
+  # controls_lack_expression: a whole cell type test whose tested genes (those the gates above left) are more
+  # often counted in the knockout and absent from the controls than in any test of the null
+  # (model$controls_empty_max). Every tested gene of that test is stopped, so BH within the cell type has
+  # nothing to call there; other cell types are untouched.
+  ctrl_empty_gate <- rep(FALSE, nrow(out))
+  if (!is.null(model$controls_empty_max) && "zero_count_z" %in% names(out) && nrow(out)) {
+    t0 <- is.na(out$gate_reason)
+    zc_all <- suppressWarnings(as.numeric(out$zero_count_z))
+    ce <- t0 & is.finite(zc_all) & zc_all > 0
+    g <- as.character(out[[group_col]])
+    share <- tapply(ce, g, sum) / pmax(tapply(t0, g, sum), 1)
+    ctrl_empty_gate <- t0 & (share[g] > model$controls_empty_max) %in% TRUE
+  }
+  if (on("controls_lack_expression")) out$empirical_p[ctrl_empty_gate] <- 1
+  if (on("controls_lack_expression"))
+    out$gate_reason <- note_gate(out$gate_reason, ctrl_empty_gate, "controls_lack_expression")
 
   # flat_cell_floor: the RETIRED per-experiment cell floor, off by default. Kept so the previous
   # policy is reproducible via `gates` for back-comparison. K is located from the p75 of control
@@ -1669,6 +1713,7 @@ annotate_empirical_fdr_model <- function(model, deg_tbl, log_ratio = NULL, detec
     n_gate_too_few_cells  = sum(underpowered_gate, na.rm = TRUE),
     n_gate_not_replicated = sum(not_replicated_gate, na.rm = TRUE),
     n_gate_no_shared_batch = sum(no_shared_gate, na.rm = TRUE),
+    n_gate_controls_lack_expression = sum(ctrl_empty_gate, na.rm = TRUE),
     n_tail_by_embryos     = as.integer(n_by_embryos),
     n_tail_zero_count     = as.integer(n_zero_count_tail),
     n_tail_curve          = if (length(model$taus)) sum(out$p_tail < 1 - max(model$taus) - 1e-12, na.rm = TRUE) else 0L,
