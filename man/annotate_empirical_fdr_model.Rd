@@ -17,7 +17,8 @@ annotate_empirical_fdr_model(
   min_replicate_embryos = .EFDR_MIN_REP_EMB,
   group_col = "cell_group",
   fdr_rule = c("tail", "both"),
-  statistic = NULL
+  statistic = NULL,
+  depth = NULL
 )
 }
 \arguments{
@@ -72,9 +73,18 @@ Benjamini-Hochberg within \code{group_col} over the tested genes; a gene with no
 (\code{model$statistic}; a model without it is "shrunken"). Naming a different one is an error, since the
 tables would price a statistic they were not trained on. \code{"both"}: the
 previous rule, which also required ashr's s-value (see Details).}
+
+\item{depth}{For a model trained by depth (\code{\link[=train_efdr_model_by_depth]{train_efdr_model_by_depth()}}), required: each cell type's
+depth in this contrast, a data.frame with \code{cell_group} and \code{depth} (see \code{\link[=efdr_depth]{efdr_depth()}}). Each cell type's
+genes are priced with the model of its depth bin; a cell type with no depth reads full depth. Every
+\code{group_col} group must fall in one bin, so BH within it is unchanged. Given with any other model, an
+error.}
 }
 \value{
-\code{deg_tbl} with added \code{empirical_p}, \code{empirical_fdr} and \code{statistic_undefined}.
+\code{deg_tbl} with added \code{empirical_p}, \code{empirical_fdr} and \code{statistic_undefined}; with \code{depth}, also
+\code{efdr_depth} and \code{efdr_depth_bin}, and the \code{efdr_stats} counts summed over the bins with
+\code{depth_bin_cell_types} (cell types priced per bin) and \code{depth_bin_tables} (the bin whose tables priced
+them).
 }
 \description{
 Annotate a DEG table with per-gene empirical p and FDR.

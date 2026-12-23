@@ -64,6 +64,20 @@ changes stay ashr's.
   each fake knockout copies the collection set of a real knockout chosen at
   random and takes half the control embryos of each of those collections,
   balanced by timepoint. The draws are returned as the `null_draws` attribute.
+* Thinned null (`build_empirical_null(thin_copies = )`,
+  `train_efdr_model_by_depth()`, `annotate_empirical_fdr_model(depth = )`):
+  each fake knockout is also fitted in `thin_copies` copies in which its
+  embryos keep 1/2, 1/4, 1/8 or 1/16 of their cells of each cell type, evenly
+  or unevenly across embryos (Beta-distributed shares). Each null gene carries
+  its cell type's depth in its copy: cells per knockout embryo over cells per
+  control embryo in the knockout's collections (`efdr_depth()`). One set of
+  tail tables is trained per depth bin (`efdr_depth_bin()`); a bin with fewer
+  than 20,000 tested null genes reads the next bin toward full depth. The
+  zero-count null comes from the copies as drawn. A knockout's cell types are
+  each priced with their own bin's tables; BH stays within cell type. The DEG
+  table gains `efdr_depth` and `efdr_depth_bin`. `train_efdr_model()` refuses a
+  null with thinned copies. `thin_copies = 0` (default) builds the null as
+  before.
 
 # platt 0.2.0
 

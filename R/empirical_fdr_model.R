@@ -164,6 +164,89 @@ NULL
 .EFDR_CURVE_TAU_U <- 0.9
 .EFDR_CURVE_MIN_N <- 3000L
 
+# --- Thinned copies of each fake knockout, and tables by depth ---
+# A knockout that depletes a cell type leaves its embryos with fewer cells of that type than the controls
+# hold, and the null spread of a contrast at that depth is not the one fake knockouts with all their cells
+# show. With `thin_copies` (build_empirical_null), each fake knockout is also fitted in thinned copies, in
+# which each of its embryos keeps each of its cells of each cell type with probability f: f = level ("even"),
+# or f ~ Beta(2 level, 2 (1 - level)) ("uneven": the same mean, but most embryos keep little and a few keep
+# most). The levels and shapes are crossed, and the k copies of draw d take combinations k d - k to k d - 1,
+# modulo their number, so the combinations rotate evenly over the draws.
+.EFDR_THIN_LEVELS <- c(1/2, 1/4, 1/8, 1/16)
+.EFDR_THIN_SHAPES <- c("even", "uneven")
+# A cell type's depth in a contrast is its cells per knockout embryo over its cells per control embryo in the
+# knockout's collections, every embryo counted whether or not it holds cells of the type (efdr_depth()). One
+# set of tail tables is trained per depth bin, on every null copy whose cell type falls in it, and a contrast
+# reads each cell type's genes off its own bin's tables (BH stays within cell type). Bins are cut on log2
+# depth halfway between the thinning levels. A bin with fewer than `.EFDR_DEPTH_MIN_TESTED` tested null genes
+# reads the tables of the next bin toward full depth; the full-depth bin is always trained.
+.EFDR_DEPTH_BINS       <- c("1/16 or less", "1/8", "1/4", "1/2", "1")
+.EFDR_DEPTH_BREAKS     <- c(-Inf, -3.5, -2.5, -1.5, -0.5, Inf)
+.EFDR_DEPTH_MIN_TESTED <- 20000L
+
+#' Depth of each cell type in a knockout contrast
+#'
+#' A cell type's depth is its cells per knockout embryo over its cells per control embryo, counting only the
+#' control embryos in the knockout's collections. Every embryo of a group counts, whether or not it holds
+#' cells of the type, so a knockout that loses a cell type outright in some embryos reads as shallower.
+#'
+#' @param cells A data.frame with one row per cell of the contrast (knockout and control embryos), carrying
+#'   `sample_group` and `cell_group`.
+#' @param ko_embryos,ctrl_embryos The embryos of each group, including any left with no cells.
+#' @param embryo_collection A character vector naming each embryo's collection, named by embryo; it must
+#'   cover every knockout embryo and every control embryo.
+#' @param sample_group,cell_group Columns of `cells`.
+#' @return A data.frame, one row per cell type with cells in either group: `cell_group`, `n_ko_cells`,
+#'   `n_ctrl_cells_in_collection`, `n_ko_embryos`, `n_ctrl_embryos_in_collection` and `depth` (NA when no
+#'   control embryo in the knockout's collections holds cells of the type).
+#' @export
+efdr_depth <- function(cells, ko_embryos, ctrl_embryos, embryo_collection,
+                       sample_group = "embryo_ID", cell_group = "cell_type") {
+  ko_embryos <- unique(as.character(ko_embryos)); ctrl_embryos <- unique(as.character(ctrl_embryos))
+  if (is.null(names(embryo_collection))) stop("efdr_depth: embryo_collection must be named by embryo")
+  if (!all(c(ko_embryos, ctrl_embryos) %in% names(embryo_collection)) ||
+      anyNA(embryo_collection[c(ko_embryos, ctrl_embryos)]))
+    stop("efdr_depth: embryo_collection has no collection for some knockout or control embryos")
+  kc <- unique(as.character(embryo_collection[ko_embryos]))
+  ce <- ctrl_embryos[as.character(embryo_collection[ctrl_embryos]) %in% kc]
+  emb <- as.character(cells[[sample_group]]); ct <- as.character(cells[[cell_group]])
+  nk <- table(ct[emb %in% ko_embryos]); nc <- table(ct[emb %in% ce])
+  cg <- sort(union(names(nk), names(nc)))
+  nk <- as.integer(nk[cg]); nk[is.na(nk)] <- 0L
+  nc <- as.integer(nc[cg]); nc[is.na(nc)] <- 0L
+  data.frame(cell_group = cg, n_ko_cells = nk, n_ctrl_cells_in_collection = nc,
+             n_ko_embryos = length(ko_embryos), n_ctrl_embryos_in_collection = length(ce),
+             depth = ifelse(nc > 0, (nk / length(ko_embryos)) / (nc / length(ce)), NA_real_),
+             stringsAsFactors = FALSE)
+}
+
+#' The depth bin whose tail tables price a cell type
+#'
+#' @param depth Numeric depths (see [efdr_depth()]).
+#' @return Character bins, from "1/16 or less" to "1" (full depth); a missing depth reads as full depth.
+#' @export
+efdr_depth_bin <- function(depth) {
+  b <- as.character(cut(log2(pmax(depth, 1e-9)), .EFDR_DEPTH_BREAKS, .EFDR_DEPTH_BINS))
+  b[is.na(b)] <- "1"
+  b
+}
+
+# Which cells a thinned copy keeps: each knockout embryo x cell type keeps each of its cells with probability
+# f (see .EFDR_THIN_LEVELS); control cells are all kept. Seeds the RNG with `seed`; level 1 keeps every cell
+# and draws nothing.
+.efdr_thin_keep <- function(embryo, cell_group, ko_embryos, level, shape, seed) {
+  n <- length(embryo); if (level >= 1) return(rep(TRUE, n))
+  stopifnot(shape %in% .EFDR_THIN_SHAPES)
+  set.seed(seed)
+  key <- paste(as.character(embryo), as.character(cell_group), sep = "\r")
+  ko <- as.character(embryo) %in% ko_embryos
+  uk <- unique(key[ko])
+  fk <- if (shape == "even") rep(level, length(uk)) else stats::rbeta(length(uk), 2 * level, 2 * (1 - level))
+  fv <- fk[match(key, uk)]
+  u <- stats::runif(n)
+  !ko | (u < fv)
+}
+
 #' Build a control-split empirical null for the DEG artifact.
 #'
 #' Relabels control samples as a pseudo-perturbation at several split sizes, runs
@@ -212,12 +295,21 @@ NULL
 #'   "unshrunken" (default): the unshrunken effect over its standard error, `raw_lfc / raw_lfc_se` (with a
 #'   collection batch term, the embryo-based standard error; see `closed_form_batch_coefficients()`).
 #'   "shrunken": ashr's posterior mean over its posterior SD, the statistic before 0.3.0.
+#' @param thin_copies Thinned copies of each fake knockout, fitted besides the fake knockout as drawn (see
+#'   `.EFDR_THIN_LEVELS`): in each, every fake-knockout embryo keeps each of its cells of each cell type with
+#'   a probability set by the copy's thinning level and shape, the 8 combinations rotating over the draws.
+#'   Copy `c` of split `s` (c = 2 for the first thinned copy) thins with seed `seed + 1000 * s + c`. Each
+#'   null gene then carries its cell type's depth in its copy (see [efdr_depth()]), and the null is trained
+#'   with [train_efdr_model_by_depth()]. Needs `collection_col`. 0 (default): no thinned copies, the null as
+#'   before.
 #' @param nperm,cores,max_simultaneous_genes,seed,write_dir,verbose Pass-through / control.
 #' @return A tibble with one row per null gene test: cell_group, log_mean_expression, z,
 #'   zero_count_z (the likelihood-ratio z of a gene with no counts in one group, else NA),
 #'   tested, n_pert_pb, n_pert_cells, n_ctrl_cells, log_ratio, split_rep. With "collection_matched", the
 #'   attribute `null_draws` records each draw (split_rep, the knockout set copied, its collections, the
-#'   embryos drawn, the seed).
+#'   embryos drawn, the seed). With `thin_copies`, also `depth` (the cell type's depth in this copy),
+#'   `thin_copy` (1 = as drawn), `thin_level` (1 = as drawn) and `thin_shape` ("none" = as drawn), and the
+#'   attribute `thin_copies`.
 #' @export
 build_empirical_null <- function(cds,
                                  sample_group = "embryo_ID",
@@ -243,10 +335,14 @@ build_empirical_null <- function(cds,
                                  collection_sets = NULL,
                                  time_col = "timepoint",
                                  n_draws = 70L,
-                                 statistic = c("unshrunken", "shrunken")) {
+                                 statistic = c("unshrunken", "shrunken"),
+                                 thin_copies = 0L) {
   stopifnot(methods::is(cds, "cell_data_set"))
   null_draws <- match.arg(null_draws)
   statistic <- match.arg(statistic)
+  thin_copies <- as.integer(thin_copies)
+  if (length(thin_copies) != 1L || is.na(thin_copies) || thin_copies < 0L)
+    stop("build_empirical_null: thin_copies must be one whole number >= 0")
   cd <- SummarizedExperiment::colData(cds)
   cds <- cds[, as.character(cd[[perturbation_col]]) %in% control_ids]
   cd <- SummarizedExperiment::colData(cds)
@@ -266,6 +362,19 @@ build_empirical_null <- function(cds,
                                  paste(names(table(lengths(draws$collections))), table(lengths(draws$collections)),
                                        sep = ":", collapse = " ")))
   }
+
+  # Thinned copies: each embryo's collection, for the depth of every cell type in every copy.
+  emb_coll <- NULL
+  if (thin_copies > 0L) {
+    if (is.null(collection_col) || !collection_col %in% colnames(cd))
+      stop("build_empirical_null: thin_copies needs collection_col (a colData column), for each cell type's depth")
+    ec <- unique(data.frame(e = as.character(cd[[sample_group]]), b = as.character(cd[[collection_col]]),
+                            stringsAsFactors = FALSE))
+    if (anyNA(ec$b)) stop("build_empirical_null: control embryo(s) with no '", collection_col, "'")
+    if (anyDuplicated(ec$e)) stop("build_empirical_null: a control embryo spans several collections")
+    emb_coll <- stats::setNames(ec$b, ec$e)
+  }
+  thin_combos <- expand.grid(level = .EFDR_THIN_LEVELS, shape = .EFDR_THIN_SHAPES, stringsAsFactors = FALSE)
 
   if (is.null(n_perturb_grid)) n_perturb_grid <- .efdr_default_split_sizes(n_ctrl)
   n_perturb_grid <- n_perturb_grid[n_perturb_grid > 0 & n_perturb_grid < n_ctrl]
@@ -297,59 +406,84 @@ build_empirical_null <- function(cds,
     } else {
       null_pert <- draws$embryos[[si]]
     }
-    sub <- cds[keep_genes, ]
-    SummarizedExperiment::colData(sub)[[perturbation_col]] <-
-      dplyr::if_else(as.character(SummarizedExperiment::colData(sub)[[sample_group]]) %in% null_pert,
-                     "NULLPERT", "ctrl-inj")
-    sub <- sub[, as.character(SummarizedExperiment::colData(sub)[[cell_group]]) %in% ok]
-    ccs <- hooke::new_cell_count_set(sub, sample_group = sample_group, cell_group = cell_group)
-    wd <- file.path(write_dir, sprintf("N%d_r%d", N, r)); dir.create(wd, showWarnings = FALSE)
-    if (verbose) message(sprintf("[efdr null] N=%d split %d  log2ratio=%.2f  cts=%d genes=%d",
-                                 N, r, log2(N / (n_ctrl - N)), length(ok), length(keep_genes)))
-    compare_genes_within_state_graph(ccs, perturbation_col = perturbation_col,
-      control_ids = "ctrl-inj", perturbations = "NULLPERT",
-      nuisance_model_formula_str = "0", cell_groups = ok, cores = cores,
-      write_dir = wd, max_simultaneous_genes = max_simultaneous_genes,
-      filter_mode = "by_background_count", detection_min_samples = 1,
-      background_bottom_frac = 0.25, background_quantile_p = 0.99,
-      background_count_floor = 2, nperm = nperm, batch_col = batch_col)
-    # Per-pseudo-group detection for THIS split: pct_emb = ctrl-inj (losing) arm,
-    # pct_emb_pert = NULLPERT (gaining) arm. The up-null is conditioned on the
-    # gaining-arm detection so the few-cell blip distribution is captured; the
-    # down-null on the losing (control) arm, as before.
-    det <- efdr_detection_rate(sub, sample_group = sample_group, cell_group = cell_group,
-                               control_ids = "ctrl-inj", perturbation_col = perturbation_col)
-    # Per-cell-type embryo support: n_pert_pb still drives the <2-embryo gate.
-    supp <- efdr_perturbation_support(sub, sample_group = sample_group, cell_group = cell_group,
+    # The fake knockout as drawn, then its thinned copies (none unless thin_copies > 0).
+    copies <- data.frame(level = 1, shape = "none", stringsAsFactors = FALSE)
+    if (thin_copies > 0L)
+      copies <- rbind(copies, thin_combos[((thin_copies * si - thin_copies):(thin_copies * si - 1L)) %%
+                                            nrow(thin_combos) + 1L, , drop = FALSE])
+    purrr::map_dfr(seq_len(nrow(copies)), function(ci) {
+      lev <- copies$level[ci]; shp <- copies$shape[ci]
+      sub <- cds[keep_genes, ]
+      SummarizedExperiment::colData(sub)[[perturbation_col]] <-
+        dplyr::if_else(as.character(SummarizedExperiment::colData(sub)[[sample_group]]) %in% null_pert,
+                       "NULLPERT", "ctrl-inj")
+      scd <- SummarizedExperiment::colData(sub)
+      # Thinning is drawn over every control cell, before the cell types are restricted, so a copy's cells do
+      # not depend on which cell types the null fits.
+      keep <- .efdr_thin_keep(scd[[sample_group]], scd[[cell_group]], null_pert, lev, shp, seed = seed + 1000L * si + ci) &
+        as.character(scd[[cell_group]]) %in% ok
+      sub <- sub[, keep]
+      dep <- if (thin_copies > 0L)
+        efdr_depth(as.data.frame(SummarizedExperiment::colData(sub)[, c(sample_group, cell_group)]), null_pert,
+                   setdiff(embs, null_pert), emb_coll, sample_group = sample_group, cell_group = cell_group)
+      ccs <- hooke::new_cell_count_set(sub, sample_group = sample_group, cell_group = cell_group)
+      wd <- file.path(write_dir, if (thin_copies > 0L) sprintf("N%d_r%d_c%d", N, r, ci) else sprintf("N%d_r%d", N, r))
+      dir.create(wd, showWarnings = FALSE)
+      if (verbose) message(sprintf("[efdr null] N=%d split %d%s  log2ratio=%.2f  cts=%d genes=%d",
+                                   N, r, if (thin_copies > 0L) sprintf(" copy %d (%s)", ci,
+                                     if (lev >= 1) "as drawn" else sprintf("%s %g", shp, lev)) else "",
+                                   log2(N / (n_ctrl - N)), length(ok), length(keep_genes)))
+      compare_genes_within_state_graph(ccs, perturbation_col = perturbation_col,
+        control_ids = "ctrl-inj", perturbations = "NULLPERT",
+        nuisance_model_formula_str = "0", cell_groups = ok, cores = cores,
+        write_dir = wd, max_simultaneous_genes = max_simultaneous_genes,
+        filter_mode = "by_background_count", detection_min_samples = 1,
+        background_bottom_frac = 0.25, background_quantile_p = 0.99,
+        background_count_floor = 2, nperm = nperm, batch_col = batch_col)
+      # Per-pseudo-group detection for THIS split: pct_emb = ctrl-inj (losing) arm,
+      # pct_emb_pert = NULLPERT (gaining) arm. The up-null is conditioned on the
+      # gaining-arm detection so the few-cell blip distribution is captured; the
+      # down-null on the losing (control) arm, as before.
+      det <- efdr_detection_rate(sub, sample_group = sample_group, cell_group = cell_group,
+                                 control_ids = "ctrl-inj", perturbation_col = perturbation_col)
+      # Per-cell-type embryo support: n_pert_pb still drives the <2-embryo gate.
+      supp <- efdr_perturbation_support(sub, sample_group = sample_group, cell_group = cell_group,
+                                        control_ids = "ctrl-inj", perturbation_col = perturbation_col)
+      # Per-(gene, cell_type) pseudo-arm UMI counts -> K_eff (retained as a diagnostic).
+      null_counts <- .efdr_arm_counts(sub, sample_group = sample_group, cell_group = cell_group,
                                       control_ids = "ctrl-inj", perturbation_col = perturbation_col)
-    # Per-(gene, cell_type) pseudo-arm UMI counts -> K_eff (retained as a diagnostic).
-    null_counts <- .efdr_arm_counts(sub, sample_group = sample_group, cell_group = cell_group,
-                                    control_ids = "ctrl-inj", perturbation_col = perturbation_col)
-    # Per-(cell_type) pseudo-arm CELL counts -- the arm-size axis the tail is conditioned on.
-    # The pseudo-KO ("NULLPERT") arm is the thinner arm here (a minority split of controls),
-    # so its cell count spans the thin regime the artifacts live in.
-    .cg <- as.character(SummarizedExperiment::colData(sub)[[cell_group]])
-    .pc <- as.character(SummarizedExperiment::colData(sub)[[perturbation_col]])
-    arm_cells <- data.frame(
-      cell_group   = names(tapply(.pc == "NULLPERT", .cg, sum)),
-      n_pert_cells = as.integer(tapply(.pc == "NULLPERT", .cg, sum)),
-      n_ctrl_cells = as.integer(tapply(.pc == "ctrl-inj", .cg, sum)),
-      stringsAsFactors = FALSE, row.names = NULL)
-    nd <- .read_null_dir(wd, counts = null_counts, statistic = statistic) %>%
-      dplyr::left_join(det, by = c("gene_short_name", "cell_group")) %>%
-      dplyr::left_join(supp[, c("cell_group", "n_pert_pb")], by = "cell_group") %>%
-      dplyr::left_join(arm_cells, by = "cell_group") %>%
-      dplyr::mutate(log_ratio = log2(N / (n_ctrl - N)), split_rep = r)
-    # Which null genes are tests: the gates a real contrast is scored with, on this split's own counts.
-    # A gated gene can never be called, so it must not stand in the zero-count null either.
-    hit <- .efdr_gate_hits(nd, min_replicate_embryos = min_replicate_embryos)$hits
-    hit <- hit[intersect(as.character(gates), names(hit))]
-    nd$tested <- !Reduce(`|`, lapply(hit, function(h) h %in% TRUE), rep(FALSE, nrow(nd)))
-    nd[, setdiff(names(nd), c("K_ctrl", "K_pert", "n_expr_ctrl", "n_expr_pert", "n_emb_ctrl", "n_emb_pert")),
-       drop = FALSE]
+      # Per-(cell_type) pseudo-arm CELL counts -- the arm-size axis the tail is conditioned on.
+      # The pseudo-KO ("NULLPERT") arm is the thinner arm here (a minority split of controls),
+      # so its cell count spans the thin regime the artifacts live in.
+      .cg <- as.character(SummarizedExperiment::colData(sub)[[cell_group]])
+      .pc <- as.character(SummarizedExperiment::colData(sub)[[perturbation_col]])
+      arm_cells <- data.frame(
+        cell_group   = names(tapply(.pc == "NULLPERT", .cg, sum)),
+        n_pert_cells = as.integer(tapply(.pc == "NULLPERT", .cg, sum)),
+        n_ctrl_cells = as.integer(tapply(.pc == "ctrl-inj", .cg, sum)),
+        stringsAsFactors = FALSE, row.names = NULL)
+      nd <- .read_null_dir(wd, counts = null_counts, statistic = statistic) %>%
+        dplyr::left_join(det, by = c("gene_short_name", "cell_group")) %>%
+        dplyr::left_join(supp[, c("cell_group", "n_pert_pb")], by = "cell_group") %>%
+        dplyr::left_join(arm_cells, by = "cell_group") %>%
+        dplyr::mutate(log_ratio = log2(N / (n_ctrl - N)), split_rep = r)
+      # Which null genes are tests: the gates a real contrast is scored with, on this split's own counts.
+      # A gated gene can never be called, so it must not stand in the zero-count null either.
+      hit <- .efdr_gate_hits(nd, min_replicate_embryos = min_replicate_embryos)$hits
+      hit <- hit[intersect(as.character(gates), names(hit))]
+      nd$tested <- !Reduce(`|`, lapply(hit, function(h) h %in% TRUE), rep(FALSE, nrow(nd)))
+      nd <- nd[, setdiff(names(nd), c("K_ctrl", "K_pert", "n_expr_ctrl", "n_expr_pert", "n_emb_ctrl", "n_emb_pert")),
+               drop = FALSE]
+      if (thin_copies > 0L) {
+        nd$depth <- dep$depth[match(nd$cell_group, dep$cell_group)]
+        nd$thin_copy <- ci; nd$thin_level <- lev; nd$thin_shape <- shp
+      }
+      nd
+    })
   })
   if (!is.null(draws)) attr(out, "null_draws") <- draws
   attr(out, "statistic") <- statistic
+  if (thin_copies > 0L) attr(out, "thin_copies") <- thin_copies
   out
 }
 
@@ -755,6 +889,11 @@ train_efdr_model <- function(null, detection = NULL, taus = .EFDR_TAUS,
                              egrid = .EFDR_EGRID, lcgrid = .EFDR_LCGRID,
                              we = 0.75, wc = 0.4, min_n = 40L, max_we = 2.5,
                              by_embryos = TRUE, tail_curve = TRUE) {
+  # A null with thinned copies pools fake knockouts of every depth; one table over all of them prices no depth
+  # right. train_efdr_model_by_depth() trains it one depth bin at a time (and marks each bin's rows).
+  if ("thin_level" %in% names(null) && any(null$thin_level < 1, na.rm = TRUE) &&
+      is.null(attr(null, "efdr_depth_bin")))
+    stop("train_efdr_model: this null has thinned copies; train it with train_efdr_model_by_depth()")
   # A gene an applied gate stops (`tested` FALSE) is never scored in a real contrast, so it must not shape the
   # tail tables a real contrast is read against; gated genes carry far heavier |z| tails than tested ones.
   # A null without `tested` (built before the gates were recorded on it) trains on every row, as before.
@@ -782,17 +921,68 @@ train_efdr_model <- function(null, detection = NULL, taus = .EFDR_TAUS,
     }
     if (length(knots)) model$by_embryos <- list(knots = as.numeric(names(knots)), models = unname(knots))
   }
-  if (all(c("zero_count_z", "n_pert_pb", "n_ctrl_cells", "n_pert_cells") %in% names(null))) {
-    keep <- tested & is.finite(null$zero_count_z)
-    if (any(keep)) {
-      thin_is_ko <- null$n_pert_cells[keep] <= null$n_ctrl_cells[keep]
-      zz <- null$zero_count_z[keep]
-      model$zero_count_null <- data.frame(z = abs(zz),
-                                          thin_empty = (zz < 0 & thin_is_ko) | (zz > 0 & !thin_is_ko),
-                                          n_pert_pb = null$n_pert_pb[keep])
-    }
-  }
+  zc <- .efdr_zero_count_null(null, tested)
+  if (!is.null(zc)) model$zero_count_null <- zc
   model
+}
+
+# The zero-count null: the tested null genes with no counts in one group (see train_efdr_model). NULL when the
+# null lacks the columns or has none.
+.efdr_zero_count_null <- function(null, tested) {
+  if (!all(c("zero_count_z", "n_pert_pb", "n_ctrl_cells", "n_pert_cells") %in% names(null))) return(NULL)
+  keep <- tested & is.finite(null$zero_count_z)
+  if (!any(keep)) return(NULL)
+  thin_is_ko <- null$n_pert_cells[keep] <= null$n_ctrl_cells[keep]
+  zz <- null$zero_count_z[keep]
+  data.frame(z = abs(zz),
+             thin_empty = (zz < 0 & thin_is_ko) | (zz > 0 & !thin_is_ko),
+             n_pert_pb = null$n_pert_pb[keep])
+}
+
+#' Train the empirical-FDR null model one depth bin at a time
+#'
+#' For a null built with thinned copies (`build_empirical_null(thin_copies = )`). Each null gene falls in the
+#' depth bin of its cell type in its copy (see [efdr_depth_bin()]); one model is trained per bin with
+#' [train_efdr_model()], on every copy, as drawn or thinned, that falls in it. A bin with fewer than
+#' `min_tested` tested null genes reads the tables of the next bin toward full depth; the full-depth bin
+#' ("1") is always trained. The zero-count null is taken from the copies as drawn only, and shared by every
+#' bin. [annotate_empirical_fdr_model()] then prices each cell type of a contrast with the model of its depth
+#' bin.
+#'
+#' @param null Output of [build_empirical_null()] with `thin_copies` > 0 (columns `depth` and `thin_level`).
+#' @param min_tested Tested null genes a bin needs to be trained on its own.
+#' @param ... Passed to [train_efdr_model()].
+#' @return An `efdr_model` with `statistic`, `zero_count_null`, `thin_copies`, and `by_depth`: `bins` (the
+#'   depth bins, deepest depletion first), `models` (one trained model per bin that had enough null genes,
+#'   named by bin), `reads` (for every bin, the bin whose model prices it), `n_tested` (tested null genes per
+#'   bin) and `min_tested`.
+#' @export
+train_efdr_model_by_depth <- function(null, min_tested = .EFDR_DEPTH_MIN_TESTED, ...) {
+  if (!all(c("depth", "thin_level") %in% names(null)))
+    stop("train_efdr_model_by_depth: the null has no depth / thin_level; build it with thin_copies > 0")
+  stat <- if (is.null(attr(null, "statistic"))) "shrunken" else attr(null, "statistic")
+  bins <- .EFDR_DEPTH_BINS
+  bin <- efdr_depth_bin(null$depth)
+  tested <- if ("tested" %in% names(null)) null$tested %in% TRUE else rep(TRUE, nrow(null))
+  n_tested <- vapply(bins, function(b) sum(tested & bin == b), 0L)
+  models <- list()
+  for (b in bins) {
+    if (n_tested[[b]] < min_tested && b != "1") next
+    x <- null[bin == b, , drop = FALSE]
+    attr(x, "statistic") <- stat; attr(x, "efdr_depth_bin") <- b
+    models[[b]] <- train_efdr_model(x, ...)
+  }
+  reads <- stats::setNames(rep(NA_character_, length(bins)), bins)
+  for (i in rev(seq_along(bins)))
+    reads[[i]] <- if (!is.null(models[[bins[i]]])) bins[i] else reads[[min(length(bins), i + 1L)]]
+  zc <- .efdr_zero_count_null(null[null$thin_level >= 1, , drop = FALSE], tested[null$thin_level >= 1])
+  for (b in names(models)) models[[b]]$zero_count_null <- zc
+  message(sprintf("[efdr] tables by depth: %s", paste(sprintf("%s: %d tested null genes%s", bins, n_tested,
+    ifelse(reads == bins, "", sprintf(" (reads %s)", reads))), collapse = "; ")))
+  structure(list(statistic = stat, zero_count_null = zc, thin_copies = attr(null, "thin_copies"),
+                 by_depth = list(bins = bins, models = models, reads = reads, n_tested = n_tested,
+                                 min_tested = min_tested)),
+            class = "efdr_model")
 }
 
 # The pooled tail surface train_efdr_model has always fitted (one per direction).
@@ -1078,7 +1268,15 @@ train_efdr_model <- function(null, detection = NULL, taus = .EFDR_TAUS,
 #'   (`model$statistic`; a model without it is "shrunken"). Naming a different one is an error, since the
 #'   tables would price a statistic they were not trained on. `"both"`: the
 #'   previous rule, which also required ashr's s-value (see Details).
-#' @return `deg_tbl` with added `empirical_p`, `empirical_fdr` and `statistic_undefined`.
+#' @param depth For a model trained by depth ([train_efdr_model_by_depth()]), required: each cell type's
+#'   depth in this contrast, a data.frame with `cell_group` and `depth` (see [efdr_depth()]). Each cell type's
+#'   genes are priced with the model of its depth bin; a cell type with no depth reads full depth. Every
+#'   `group_col` group must fall in one bin, so BH within it is unchanged. Given with any other model, an
+#'   error.
+#' @return `deg_tbl` with added `empirical_p`, `empirical_fdr` and `statistic_undefined`; with `depth`, also
+#'   `efdr_depth` and `efdr_depth_bin`, and the `efdr_stats` counts summed over the bins with
+#'   `depth_bin_cell_types` (cell types priced per bin) and `depth_bin_tables` (the bin whose tables priced
+#'   them).
 #' @section Tail p, by embryos and for zero-count genes: When the model has embryo-matched tables
 #'   (`by_embryos`, see [train_efdr_model()]), a gene's tail p is read from the table of the nearest
 #'   embryo knot to the embryos in its contrast's thinner group (`n_pert_pb` or `n_ctrl_pb` from
@@ -1108,7 +1306,16 @@ annotate_empirical_fdr_model <- function(model, deg_tbl, log_ratio = NULL, detec
                                          gates = .EFDR_DEFAULT_GATES,
                                          min_replicate_embryos = .EFDR_MIN_REP_EMB,
                                          group_col = "cell_group", fdr_rule = c("tail", "both"),
-                                         statistic = NULL) {
+                                         statistic = NULL, depth = NULL) {
+  if (!is.null(model$by_depth))
+    return(.efdr_annotate_by_depth(model, deg_tbl, depth, log_ratio = log_ratio, detection = detection,
+                                   support = support, counts = counts, arm_cells = arm_cells,
+                                   min_pseudobulks = min_pseudobulks, gates = gates,
+                                   min_replicate_embryos = min_replicate_embryos, group_col = group_col,
+                                   fdr_rule = fdr_rule, statistic = statistic))
+  if (!is.null(depth))
+    stop("annotate_empirical_fdr_model: depth given, but the model has no tables by depth ",
+         "(train_efdr_model_by_depth)")
   fdr_rule <- match.arg(fdr_rule)
   model_statistic <- if (is.null(model$statistic)) "shrunken" else model$statistic
   if (is.null(statistic)) statistic <- model_statistic
@@ -1399,5 +1606,51 @@ annotate_empirical_fdr_model <- function(model, deg_tbl, log_ratio = NULL, detec
     fdr_rule              = fdr_rule,
     statistic             = statistic,
     stringsAsFactors = FALSE)
+  out
+}
+
+# annotate_empirical_fdr_model for a model trained by depth: each cell type's genes priced with the model of
+# its depth bin, then put back in the table's order. The efdr_stats counts are summed over the bins.
+.efdr_annotate_by_depth <- function(model, deg_tbl, depth, ..., gates = .EFDR_DEFAULT_GATES,
+                                    group_col = "cell_group") {
+  if (is.null(depth))
+    stop("annotate_empirical_fdr_model: the model prices each cell type with the tables of its depth ",
+         "(train_efdr_model_by_depth); pass depth, a data.frame of cell_group and depth (efdr_depth())")
+  if (!all(c("cell_group", "depth") %in% names(depth)))
+    stop("annotate_empirical_fdr_model: depth needs columns cell_group and depth")
+  if (anyDuplicated(depth$cell_group)) stop("annotate_empirical_fdr_model: depth has a cell_group twice")
+  if ("flat_cell_floor" %in% gates)
+    stop("annotate_empirical_fdr_model: the legacy flat_cell_floor gate locates one floor over the whole ",
+         "table, so it cannot be applied with tables by depth")
+  bd <- model$by_depth
+  dep <- depth$depth[match(as.character(deg_tbl$cell_group), as.character(depth$cell_group))]
+  bin <- efdr_depth_bin(dep)
+  if (group_col != "cell_group") {
+    nb <- tapply(bin, as.character(deg_tbl[[group_col]]), function(x) length(unique(x)))
+    if (any(nb > 1))
+      stop("annotate_empirical_fdr_model: a '", group_col, "' group spans several depth bins, so BH within ",
+           "it would mix tables")
+  }
+  deg_tbl$.efdr_row <- seq_len(nrow(deg_tbl))
+  use <- if (nrow(deg_tbl)) intersect(bd$bins, unique(bin)) else "1"
+  parts <- lapply(use, function(b) {
+    m <- bd$models[[bd$reads[[b]]]]
+    if (is.null(m)) stop("annotate_empirical_fdr_model: no model for depth bin '", b, "'")
+    annotate_empirical_fdr_model(m, deg_tbl[bin == b, , drop = FALSE], ..., gates = gates, group_col = group_col)
+  })
+  out <- dplyr::bind_rows(parts)
+  out <- out[order(out$.efdr_row), , drop = FALSE]
+  out$.efdr_row <- NULL
+  out$efdr_depth <- depth$depth[match(as.character(out$cell_group), as.character(depth$cell_group))]
+  out$efdr_depth_bin <- efdr_depth_bin(out$efdr_depth)
+  st <- lapply(parts, attr, "efdr_stats")
+  S <- st[[1]]
+  for (cn in grep("^n_", names(S), value = TRUE))
+    S[[cn]] <- as.integer(sum(vapply(st, function(s) as.numeric(s[[cn]]), 0)))
+  nct <- vapply(use, function(b) length(unique(as.character(deg_tbl$cell_group[bin == b]))), 0L)
+  S$depth_bin_cell_types <- paste(sprintf("%s=%d", use, nct), collapse = "; ")
+  S$depth_bin_tables <- paste(sprintf("%s=%s", use, bd$reads[use]), collapse = "; ")
+  message(sprintf("[efdr] priced by depth: %s", S$depth_bin_cell_types))
+  attr(out, "efdr_stats") <- S
   out
 }

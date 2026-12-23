@@ -29,7 +29,8 @@ build_empirical_null(
   collection_sets = NULL,
   time_col = "timepoint",
   n_draws = 70L,
-  statistic = c("unshrunken", "shrunken")
+  statistic = c("unshrunken", "shrunken"),
+  thin_copies = 0L
 )
 }
 \arguments{
@@ -90,13 +91,23 @@ it uses (recorded as the attribute \code{statistic}, carried by \code{\link[=tra
 "unshrunken" (default): the unshrunken effect over its standard error, \code{raw_lfc / raw_lfc_se} (with a
 collection batch term, the embryo-based standard error; see \code{closed_form_batch_coefficients()}).
 "shrunken": ashr's posterior mean over its posterior SD, the statistic before 0.3.0.}
+
+\item{thin_copies}{Thinned copies of each fake knockout, fitted besides the fake knockout as drawn (see
+\code{.EFDR_THIN_LEVELS}): in each, every fake-knockout embryo keeps each of its cells of each cell type with
+a probability set by the copy's thinning level and shape, the 8 combinations rotating over the draws.
+Copy \code{c} of split \code{s} (c = 2 for the first thinned copy) thins with seed \code{seed + 1000 * s + c}. Each
+null gene then carries its cell type's depth in its copy (see \code{\link[=efdr_depth]{efdr_depth()}}), and the null is trained
+with \code{\link[=train_efdr_model_by_depth]{train_efdr_model_by_depth()}}. Needs \code{collection_col}. 0 (default): no thinned copies, the null as
+before.}
 }
 \value{
 A tibble with one row per null gene test: cell_group, log_mean_expression, z,
 zero_count_z (the likelihood-ratio z of a gene with no counts in one group, else NA),
 tested, n_pert_pb, n_pert_cells, n_ctrl_cells, log_ratio, split_rep. With "collection_matched", the
 attribute \code{null_draws} records each draw (split_rep, the knockout set copied, its collections, the
-embryos drawn, the seed).
+embryos drawn, the seed). With \code{thin_copies}, also \code{depth} (the cell type's depth in this copy),
+\code{thin_copy} (1 = as drawn), \code{thin_level} (1 = as drawn) and \code{thin_shape} ("none" = as drawn), and the
+attribute \code{thin_copies}.
 }
 \description{
 Relabels control samples as a pseudo-perturbation at several split sizes, runs

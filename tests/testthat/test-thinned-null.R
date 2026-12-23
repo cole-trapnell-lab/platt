@@ -1,0 +1,108 @@
+# The thinned null: each cell type's depth in a contrast (efdr_depth), its bin (efdr_depth_bin), the cells a
+# thinned copy keeps (.efdr_thin_keep), tables trained one depth bin at a time (train_efdr_model_by_depth),
+# and pricing each cell type with its own bin's tables (annotate_empirical_fdr_model(depth = )).
+
+test_that("efdr_depth: cells per knockout embryo over cells per in-collection control embryo", {
+  # knockout embryos k1, k2 (collection A; k2 holds no cells of type T); controls c1, c2 in A, c3 in B
+  cells <- data.frame(embryo_ID = c("k1", "k1", "k2", "c1", "c1", "c1", "c1", "c2", "c2", "c3", "c3", "c3"),
+                      cell_type = c("T",  "T",  "U",  "T",  "T",  "T",  "T",  "T",  "U",  "T",  "V",  "V"))
+  coll <- c(k1 = "A", k2 = "A", c1 = "A", c2 = "A", c3 = "B")
+  d <- efdr_depth(cells, c("k1", "k2"), c("c1", "c2", "c3"), coll)
+  expect_equal(d$cell_group, c("T", "U"))                     # V has cells only outside the knockout's collections
+  expect_equal(d$depth, c((2 / 2) / (5 / 2), (1 / 2) / (1 / 2)))
+  expect_equal(d$n_ctrl_embryos_in_collection, c(2L, 2L))
+  # a knockout embryo with no cells left still counts
+  d3 <- efdr_depth(cells, c("k1", "k2", "k3"), c("c1", "c2", "c3"), c(coll, k3 = "A"))
+  expect_equal(d3$depth[d3$cell_group == "T"], (2 / 3) / (5 / 2))
+  # a cell type with knockout cells but none in the in-collection controls has no depth
+  d4 <- efdr_depth(rbind(cells, data.frame(embryo_ID = "k1", cell_type = "W")), c("k1", "k2"), c("c1", "c2", "c3"), coll)
+  expect_true(is.na(d4$depth[d4$cell_group == "W"]))
+  expect_error(efdr_depth(cells, c("k1", "k2"), c("c1", "c2", "c3"), unname(coll)), "named by embryo")
+  expect_error(efdr_depth(cells, c("k1", "k9"), c("c1", "c2", "c3"), coll), "no collection")
+})
+
+test_that("efdr_depth_bin cuts log2 depth halfway between the thinning levels; missing reads full depth", {
+  expect_equal(efdr_depth_bin(c(1.3, 1, 0.75, 0.6, 0.5, 0.3, 0.2, 0.1, 0.05, 0, NA)),
+               c("1", "1", "1", "1/2", "1/2", "1/4", "1/4", "1/8", "1/16 or less", "1/16 or less", "1"))
+})
+
+test_that(".efdr_thin_keep thins knockout cells only, per embryo x cell type, and level 1 draws nothing", {
+  emb <- rep(c(paste0("k", 1:40), paste0("c", 1:40)), each = 200)
+  ct <- rep(rep(c("T", "U"), each = 100), 80)
+  ko <- paste0("k", 1:40)
+  set.seed(1); a <- stats::runif(1)
+  set.seed(1); expect_true(all(.efdr_thin_keep(emb, ct, ko, 1, "none", seed = 99))); expect_equal(stats::runif(1), a)
+  even <- .efdr_thin_keep(emb, ct, ko, 1/4, "even", seed = 3)
+  expect_true(all(even[!emb %in% ko]))
+  expect_lt(abs(mean(even[emb %in% ko]) - 1/4), 0.02)
+  expect_identical(even, .efdr_thin_keep(emb, ct, ko, 1/4, "even", seed = 3))   # reproducible from its seed
+  uneven <- .efdr_thin_keep(emb, ct, ko, 1/4, "uneven", seed = 3)
+  share <- tapply(uneven[emb %in% ko], paste(emb, ct)[emb %in% ko], mean)
+  expect_lt(abs(mean(share) - 1/4), 0.08)                     # 80 shares from Beta(1/2, 3/2): sd 0.25
+  expect_gt(stats::sd(share), 3 * stats::sd(tapply(even[emb %in% ko], paste(emb, ct)[emb %in% ko], mean)))
+})
+
+thinned_null_fixture <- function(seed = 7) {
+  set.seed(seed)
+  do.call(rbind, lapply(c(1, 1/4), function(lev) do.call(rbind, lapply(c(3, 8, 24), function(e) {
+    n <- 6000
+    data.frame(cell_group = sample(paste0("ct", 1:20), n, TRUE), log_mean_expression = runif(n, -6, 0),
+               n_pert_cells = round(lev * e * 30 * runif(n, 0.5, 1.5)), n_ctrl_cells = 4000, n_pert_pb = e,
+               z = rnorm(n) * (1 + 3 / e) * (if (lev < 1) 1.5 else 1),     # thinned copies: a wider null
+               zero_count_z = ifelse(runif(n) < 0.1, -abs(rnorm(n)) * (1 + 3 / e), NA_real_), tested = TRUE,
+               depth = lev * exp(rnorm(n, 0, 0.05)), thin_copy = if (lev < 1) 2L else 1L, thin_level = lev,
+               thin_shape = if (lev < 1) "even" else "none", stringsAsFactors = FALSE)
+  }))))
+}
+
+test_that("train_efdr_model_by_depth trains the bins with enough null genes; the rest read the next toward full depth", {
+  nul <- thinned_null_fixture()
+  expect_error(train_efdr_model(nul), "train_efdr_model_by_depth")
+  m <- suppressMessages(train_efdr_model_by_depth(nul, min_tested = 5000))
+  bd <- m$by_depth
+  expect_equal(sort(names(bd$models)), c("1", "1/4"))
+  expect_equal(unname(bd$reads), c("1/4", "1/4", "1/4", "1", "1"))
+  expect_equal(unname(bd$n_tested), c(0L, 0L, 18000L, 0L, 18000L))
+  # each bin's model is train_efdr_model on that bin's rows
+  x <- nul[efdr_depth_bin(nul$depth) == "1/4", ]; attr(x, "efdr_depth_bin") <- "1/4"
+  expect_equal(bd$models[["1/4"]]$by_embryos, train_efdr_model(x)$by_embryos)
+  # the zero-count null comes from the copies as drawn, shared by every bin
+  expect_equal(nrow(m$zero_count_null), sum(is.finite(nul$zero_count_z) & nul$thin_level == 1))
+  expect_identical(bd$models[["1/4"]]$zero_count_null, m$zero_count_null)
+  expect_error(train_efdr_model_by_depth(nul[, setdiff(names(nul), "depth")]), "thin_copies")
+})
+
+test_that("annotate_empirical_fdr_model prices each cell type with its depth bin's tables, in the table's order", {
+  m <- suppressMessages(train_efdr_model_by_depth(thinned_null_fixture(), min_tested = 5000))
+  set.seed(11)
+  n <- 800
+  deg <- tibble::tibble(gene_short_name = paste0("g", 1:n), id = paste0("g", 1:n),
+                        cell_group = rep(c("ctA", "ctB", "ctC", "ctD"), length.out = n),
+                        log_mean_expression = runif(n, -6, 0), perturb_to_ctrl_shrunken_lfc = rnorm(n) * 3,
+                        perturb_to_ctrl_shrunken_lfc_se = 1, perturb_to_ctrl_p_value = runif(n))
+  supp <- data.frame(cell_group = c("ctA", "ctB", "ctC", "ctD"), n_pert_pb = 8, n_ctrl_pb = 80,
+                     n_pert_cells = c(240, 60, 12, 240), n_ctrl_cells = 4000)
+  depth <- data.frame(cell_group = c("ctA", "ctB", "ctC"), depth = c(0.9, 0.26, 0.05))   # ctD: none -> full depth
+  out <- suppressMessages(annotate_empirical_fdr_model(m, deg, support = supp, arm_cells = supp,
+                                                       gates = character(0), depth = depth))
+  expect_equal(out$id, deg$id)
+  expect_equal(out$efdr_depth_bin, c(ctA = "1", ctB = "1/4", ctC = "1/16 or less", ctD = "1")[deg$cell_group],
+               ignore_attr = TRUE)
+  for (b in c("1", "1/4")) {
+    rows <- out$efdr_depth_bin == b
+    one <- suppressMessages(annotate_empirical_fdr_model(m$by_depth$models[[b]], deg[rows, ], support = supp,
+                                                         arm_cells = supp, gates = character(0)))
+    expect_equal(out$p_tail[rows], one$p_tail)
+    expect_equal(out$empirical_fdr[rows], one$empirical_fdr)
+  }
+  st <- attr(out, "efdr_stats")
+  expect_equal(st$n_calls, n)
+  expect_equal(st$depth_bin_cell_types, "1/16 or less=1; 1/4=1; 1=2")
+  expect_equal(st$depth_bin_tables, "1/16 or less=1/4; 1/4=1/4; 1=1")
+  # a model by depth needs depth; depth with any other model is an error
+  expect_error(suppressMessages(annotate_empirical_fdr_model(m, deg, support = supp, arm_cells = supp,
+                                                             gates = character(0))), "pass depth")
+  expect_error(suppressMessages(annotate_empirical_fdr_model(m$by_depth$models[["1"]], deg, support = supp,
+                                                             arm_cells = supp, gates = character(0), depth = depth)),
+               "no tables by depth")
+})
