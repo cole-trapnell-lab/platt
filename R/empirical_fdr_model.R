@@ -247,6 +247,49 @@ efdr_depth_bin <- function(depth) {
   !ko | (u < fv)
 }
 
+# The genes a null is fitted on: every gene, or with gene_subsample an expression-spanning subset of the control
+# cells' genes, in order of total counts over a seeded sample of 2000 cells.
+.efdr_null_genes <- function(cds, gene_subsample, seed) {
+  keep_genes <- rownames(cds)
+  if (!is.null(gene_subsample) && gene_subsample < nrow(cds)) {
+    set.seed(seed)
+    tot <- Matrix::rowSums(monocle3::exprs(cds)[, sample(ncol(cds), min(2000L, ncol(cds)))])
+    keep_genes <- rownames(cds)[order(tot)][unique(round(seq(1, nrow(cds), length.out = gene_subsample)))]
+  }
+  keep_genes
+}
+
+#' The control cells and genes an empirical null is fitted on, held in memory
+#'
+#' [build_empirical_null()] fits every fake knockout on the control cells of `cds`, and with `gene_subsample` on an
+#' expression-spanning subset of their genes. This returns that part of `cds`: the control cells, the null's genes in
+#' the order the null takes them, and each assay that is a BPCells matrix copied into memory in its own storage
+#' order; reduced dimensions are dropped. Given to [build_empirical_null()] in place of `cds`, with the same
+#' arguments, it gives the same null. Made once and saved (`saveRDS()`), it spares each piece of a null built in
+#' pieces (`fit_splits`) from loading the full count matrix, and each fit from rereading it.
+#'
+#' @inheritParams build_empirical_null
+#' @param gene_subsample The null's gene count, as given to [build_empirical_null()]. Required: without it the null
+#'   is fitted on every gene and there is nothing to cut.
+#' @return A cell_data_set: the control cells of `cds` and the null's genes.
+#' @export
+empirical_null_subset <- function(cds, control_ids = c("ctrl-inj"), perturbation_col = "perturbation",
+                                  gene_subsample, seed = 42L) {
+  stopifnot(methods::is(cds, "cell_data_set"))
+  if (missing(gene_subsample) || is.null(gene_subsample))
+    stop("empirical_null_subset: needs gene_subsample; without it the null is fitted on every gene")
+  cd <- SummarizedExperiment::colData(cds)
+  cds <- cds[, as.character(cd[[perturbation_col]]) %in% control_ids]
+  cds <- cds[.efdr_null_genes(cds, gene_subsample, seed), ]
+  for (a in SummarizedExperiment::assayNames(cds)) {
+    x <- SummarizedExperiment::assay(cds, a, withDimnames = FALSE)
+    if (methods::is(x, "IterableMatrix"))
+      SummarizedExperiment::assay(cds, a, withDimnames = FALSE) <- BPCells::write_matrix_memory(x, compress = FALSE)
+  }
+  SingleCellExperiment::reducedDims(cds) <- list()
+  cds
+}
+
 #' Build a control-split empirical null for the DEG artifact.
 #'
 #' Relabels control samples as a pseudo-perturbation at several split sizes, runs
@@ -393,12 +436,7 @@ build_empirical_null <- function(cds,
   if (!is.null(n_cell_types) && n_cell_types > 0 && length(ok) > n_cell_types)
     ok <- ok[unique(round(seq(1, length(ok), length.out = n_cell_types)))]
 
-  keep_genes <- rownames(cds)
-  if (!is.null(gene_subsample) && gene_subsample < nrow(cds)) {
-    set.seed(seed)
-    tot <- Matrix::rowSums(monocle3::exprs(cds)[, sample(ncol(cds), min(2000L, ncol(cds)))])
-    keep_genes <- rownames(cds)[order(tot)][unique(round(seq(1, nrow(cds), length.out = gene_subsample)))]
-  }
+  keep_genes <- .efdr_null_genes(cds, gene_subsample, seed)
 
   dir.create(write_dir, recursive = TRUE, showWarnings = FALSE)
   splits <- if (is.null(draws)) expand.grid(N = n_perturb_grid, rep = seq_len(max(1L, as.integer(n_reps))))
@@ -558,45 +596,67 @@ build_empirical_null <- function(cds,
 # families (histones etc.) share a gene_short_name across many Ensembl ids, so a gene_short_name
 # key is one-to-many and a downstream join on it silently duplicates DEG rows. `id` is unique.
 .efdr_arm_counts <- function(cds, sample_group = "embryo_ID", cell_group = "cell_type",
-                             control_ids = c("ctrl-inj"), perturbation_col = "perturbation") {
+                             control_ids = c("ctrl-inj"), perturbation_col = "perturbation",
+                             block_cells = 50000L) {
   cd <- SummarizedExperiment::colData(cds)
   ct <- as.character(cd[[cell_group]])
   arm <- ifelse(as.character(cd[[perturbation_col]]) %in% control_ids, "ctrl", "pert")
   grp <- factor(paste(ct, arm, sep = "\r"))
-  ind <- Matrix::sparseMatrix(i = seq_along(grp), j = as.integer(grp), x = 1,
-                              dims = c(length(grp), nlevels(grp)))
-  # Materialize once: a lazy BPCells matrix's `>` comparison doesn't reliably survive a
-  # subsequent matmul + as.matrix() (silently comes out NA), the same class of problem
-  # efdr_detection_rate()'s .rate() helper already coerces around above. Doing it once here
-  # also avoids materializing exprs(cds) twice (once for S, once for D).
-  # drop0: a materialized BPCells matrix can carry EXPLICIT ZEROS in its sparsity pattern
-  # (4.65% of stored entries in GENE8's contrast_cds; 0% in SGSeq2's). The binarisation below
-  # sets every STORED entry to 1, so without dropping them a stored zero counts as a cell
-  # expressing the gene -- inflating n_expr_* and hence det_ctrl, which drives the
-  # low-source-detection gate, and n_emb_*. Symptom in a decorated table: K_ctrl < n_expr_ctrl,
-  # arithmetically impossible, in 19.6% of rows of GENE8 gata5 as shipped.
-  M <- Matrix::drop0(methods::as(monocle3::exprs(cds), "dgCMatrix"))
-  S <- as.matrix(M %*% ind)                              # genes x (cell_type|arm) raw UMI totals
+  smp <- as.character(cd[[sample_group]])
+  # Accumulated over blocks of whole embryos (up to `block_cells` cells; an embryo larger than that
+  # is a block alone), so only one block of the count matrix is materialized at a time: about half
+  # the peak of materializing all cells at once, on GENE5 and GAP16 contrasts. Every value is a sum
+  # of integer counts or of 0/1 detections, so the sums are exact in any order and the table is
+  # identical to the all-at-once version's.
+  embs <- unique(smp)
+  emb_i <- match(smp, embs)
+  n_emb_cells <- tabulate(emb_i, length(embs))
+  blk_of_emb <- integer(length(embs)); b <- 1L; filled <- 0L
+  for (e in seq_along(embs)) {
+    if (filled > 0L && filled + n_emb_cells[e] > block_cells) { b <- b + 1L; filled <- 0L }
+    blk_of_emb[e] <- b; filled <- filled + n_emb_cells[e]
+  }
+  X <- monocle3::exprs(cds)
+  ng <- nrow(X); nl <- nlevels(grp)
+  S <- matrix(0, ng, nl, dimnames = list(rownames(X), NULL))     # genes x (cell_type|arm) raw UMI totals
   # cells expressing the gene per (gene, cell_type|arm) -- binarized matmul, same grouping. Feeds
   # the per-arm DETECTION (expressing cells / arm cells) used by the down-call source-detection gate.
-  Db <- M; Db@x[] <- 1                                   # binarise (stored entries are always > 0 for counts)
-  D <- as.matrix(Db %*% ind)                             # genes x (cell_type|arm) cells expressing
+  D <- matrix(0, ng, nl, dimnames = list(rownames(X), NULL))
   # Distinct EMBRYOS detecting the gene per (gene, cell_type|arm) -- the replicate-level count the
   # `not_replicated` gate needs. Accumulated one embryo at a time and kept sparse: the direct
   # route (grouping by cell_type|arm|embryo in one matmul) is genes x ~C*2*E, which densifies to
   # GBs on a full run. Per embryo the product is genes x (cell_type|arm), binarised to "this embryo
   # saw it" and summed, so the accumulator never leaves the size of D.
-  smp <- as.character(cd[[sample_group]])
-  Nemb <- matrix(0L, nrow(M), nlevels(grp))              # genes x (cell_type|arm), dense int
-  for (s in unique(smp)) {
-    k <- which(smp == s)
-    Gs <- Matrix::sparseMatrix(i = seq_along(k), j = as.integer(grp[k]), x = 1,
-                               dims = c(length(k), nlevels(grp)))
-    Xs <- methods::as(Db[, k, drop = FALSE] %*% Gs, "TsparseMatrix")
-    # +1 only on the (gene, arm) entries this embryo touched: O(nnz) per embryo rather than a
-    # whole-matrix add, which is what makes ~500 embryos affordable.
-    ij <- cbind(Xs@i + 1L, Xs@j + 1L)
-    Nemb[ij] <- Nemb[ij] + 1L
+  Nemb <- matrix(0L, ng, nl)                             # genes x (cell_type|arm), dense int
+  for (bb in seq_len(max(blk_of_emb))) {
+    cols <- which(blk_of_emb[emb_i] == bb)
+    # Materialize the block: a lazy BPCells matrix's `>` comparison doesn't reliably survive a
+    # subsequent matmul + as.matrix() (silently comes out NA), the same class of problem
+    # efdr_detection_rate()'s .rate() helper already coerces around above. Doing it once per block
+    # also avoids materializing the block twice (once for S, once for D).
+    # drop0: a materialized BPCells matrix can carry EXPLICIT ZEROS in its sparsity pattern
+    # (4.65% of stored entries in GENE8's contrast_cds; 0% in SGSeq2's). The binarisation below
+    # sets every STORED entry to 1, so without dropping them a stored zero counts as a cell
+    # expressing the gene -- inflating n_expr_* and hence det_ctrl, which drives the
+    # low-source-detection gate, and n_emb_*. Symptom in a decorated table: K_ctrl < n_expr_ctrl,
+    # arithmetically impossible, in 19.6% of rows of GENE8 gata5 as shipped.
+    M <- Matrix::drop0(methods::as(X[, cols, drop = FALSE], "dgCMatrix"))
+    g <- grp[cols]
+    ind <- Matrix::sparseMatrix(i = seq_along(cols), j = as.integer(g), x = 1, dims = c(length(cols), nl))
+    S <- S + as.matrix(M %*% ind)
+    Db <- M; Db@x[] <- 1; rm(M)                          # binarise (stored entries are always > 0 for counts)
+    D <- D + as.matrix(Db %*% ind)
+    s_b <- smp[cols]
+    for (s in unique(s_b)) {
+      k <- which(s_b == s)
+      Gs <- Matrix::sparseMatrix(i = seq_along(k), j = as.integer(g[k]), x = 1, dims = c(length(k), nl))
+      Xs <- methods::as(Db[, k, drop = FALSE] %*% Gs, "TsparseMatrix")
+      # +1 only on the (gene, arm) entries this embryo touched: O(nnz) per embryo rather than a
+      # whole-matrix add, which is what makes ~500 embryos affordable.
+      ij <- cbind(Xs@i + 1L, Xs@j + 1L)
+      Nemb[ij] <- Nemb[ij] + 1L
+    }
+    rm(Db); invisible(gc(verbose = FALSE))
   }
   ids <- rownames(cds)
   gsym <- SummarizedExperiment::rowData(cds)$gene_short_name

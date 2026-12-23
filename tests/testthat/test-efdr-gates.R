@@ -229,3 +229,29 @@ test_that("expected_detections is published, not just used internally", {
   # effect-independent: a function of arm size and detection rate only
   expect_false(any(is.na(out$expected_detections[is.finite(out$max_det)])))
 })
+
+test_that(".efdr_arm_counts gives the same table in blocks of embryos as in one block", {
+  skip_if_not_installed("monocle3")
+  set.seed(9)
+  cells <- data.frame(embryo_ID = rep(sprintf("e%02d", 1:12), times = rep(c(20, 35, 50), 4)),
+                      stringsAsFactors = FALSE)
+  cells$perturbation <- ifelse(cells$embryo_ID %in% sprintf("e%02d", 1:4), "ko", "ctrl-inj")
+  cells$cell_type <- sample(c("A", "B", "C"), nrow(cells), replace = TRUE)
+  rownames(cells) <- paste0("cell", seq_len(nrow(cells)))
+  Y <- matrix(stats::rpois(25 * nrow(cells), 0.6), 25, nrow(cells),
+              dimnames = list(paste0("g", 1:25), rownames(cells)))
+  Y[3, ] <- 0                                                          # a gene seen nowhere
+  M <- methods::as(Y, "CsparseMatrix")
+  M@x[seq(1, length(M@x), by = 7)] <- 0                                 # explicit stored zeros
+  cds <- suppressWarnings(monocle3::new_cell_data_set(M, cell_metadata = cells,
+    gene_metadata = data.frame(id = rownames(Y), gene_short_name = rownames(Y), row.names = rownames(Y))))
+  one <- .efdr_arm_counts(cds, block_cells = 1e9)
+  expect_identical(.efdr_arm_counts(cds, block_cells = 60L), one)       # several embryos per block
+  expect_identical(.efdr_arm_counts(cds, block_cells = 1L), one)        # one embryo per block
+  r <- one[one$id == "g1" & one$cell_group == "A", ]
+  Yd <- as.matrix(M)                                                    # the counts, stored zeros as zeros
+  in_a <- cells$cell_type == "A"; ctl <- cells$perturbation == "ctrl-inj"
+  expect_equal(r$K_ctrl, sum(Yd[1, in_a & ctl]))
+  expect_equal(r$n_expr_pert, sum(Yd[1, in_a & !ctl] > 0))
+  expect_equal(r$n_emb_ctrl, length(unique(cells$embryo_ID[in_a & ctl & Yd[1, ] > 0])))
+})

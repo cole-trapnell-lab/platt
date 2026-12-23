@@ -143,3 +143,60 @@ test_that("build_empirical_null(fit_splits): its pieces, in split order, are the
   expect_identical(cols(g), cols(whole))
   expect_error(do.call(build_empirical_null, c(args, list(fit_splits = 4))), "between 1 and 3")
 })
+
+test_that("empirical_null_subset: a null built from it is the null built from the whole cds", {
+  skip_on_cran()
+  skip_if_not_installed("monocle3")
+  skip_if_not_installed("hooke")
+  # 18 control embryos in three collections at two timepoints plus 4 knockout embryos, 30 cells of each of two cell
+  # types per embryo; 60 genes, of which the null takes 20
+  set.seed(11)
+  emb <- data.frame(embryo_ID = sprintf("e%02d", 1:22), collection_batch = c(rep(c("c1", "c2", "c3"), each = 6), rep("c1", 4)),
+                    timepoint = rep(c("24", "48"), 11), perturbation = c(rep("ctrl-inj", 18), rep("ko", 4)),
+                    stringsAsFactors = FALSE)
+  cells <- emb[rep(seq_len(nrow(emb)), each = 60), ]
+  cells$cell_type <- rep(rep(c("A", "B"), each = 30), nrow(emb))
+  ng <- 60
+  Y <- matrix(stats::rpois(ng * nrow(cells), exp(stats::runif(ng, -1, 2))), ng, nrow(cells),
+              dimnames = list(paste0("g", seq_len(ng)), paste0("cell", seq_len(nrow(cells)))))
+  rownames(cells) <- colnames(Y)
+  cds <- suppressWarnings(monocle3::new_cell_data_set(methods::as(Y, "CsparseMatrix"), cell_metadata = cells,
+    gene_metadata = data.frame(id = rownames(Y), gene_short_name = rownames(Y), row.names = rownames(Y))))
+  sub <- empirical_null_subset(cds, control_ids = "ctrl-inj", gene_subsample = 20L, seed = 5L)
+  expect_identical(colnames(sub), colnames(cds)[cells$perturbation == "ctrl-inj"])
+  expect_identical(rownames(sub), .efdr_null_genes(cds[, cells$perturbation == "ctrl-inj"], 20L, 5L))
+  expect_error(empirical_null_subset(cds), "needs gene_subsample")
+  args <- list(sample_group = "embryo_ID", cell_group = "cell_type", control_ids = "ctrl-inj", gene_subsample = 20L,
+               seed = 5L, n_cell_types = 0L, nperm = 50L, batch_col = "collection_batch",
+               null_draws = "collection_matched", collection_col = "collection_batch",
+               collection_sets = list(c("c1", "c2"), "c3"), n_draws = 2L, thin_copies = 1L, verbose = FALSE)
+  whole <- suppressMessages(suppressWarnings(do.call(build_empirical_null, c(list(cds), args))))
+  from_sub <- suppressMessages(suppressWarnings(do.call(build_empirical_null, c(list(sub), args))))
+  expect_gt(nrow(whole), 0)
+  cols <- function(d) stats::setNames(lapply(names(d), function(n) d[[n]]), names(d))
+  expect_identical(cols(from_sub), cols(whole))
+  expect_identical(attr(from_sub, "null_draws"), attr(whole, "null_draws"))
+})
+
+test_that("empirical_null_subset copies a BPCells count matrix into memory, values unchanged", {
+  skip_on_cran()
+  skip_if_not_installed("monocle3")
+  skip_if_not_installed("BPCells")
+  set.seed(3)
+  cells <- data.frame(embryo_ID = rep(sprintf("e%d", 1:6), each = 10), perturbation = rep(c("ctrl-inj", "ko"), c(40, 20)),
+                      cell_type = "A", row.names = paste0("cell", 1:60), stringsAsFactors = FALSE)
+  Y <- methods::as(matrix(stats::rpois(30 * 60, 2), 30, 60, dimnames = list(paste0("g", 1:30), rownames(cells))),
+                   "CsparseMatrix")
+  cds <- suppressWarnings(monocle3::new_cell_data_set(Y, cell_metadata = cells,
+    gene_metadata = data.frame(id = rownames(Y), gene_short_name = rownames(Y), row.names = rownames(Y))))
+  bp_dir <- file.path(withr::local_tempdir(), "counts")                  # BPCells writes a new directory
+  SummarizedExperiment::assay(cds, "counts", withDimnames = FALSE) <-
+    BPCells::write_matrix_dir(methods::as(Y, "dgCMatrix"), bp_dir)
+  sub <- empirical_null_subset(cds, control_ids = "ctrl-inj", gene_subsample = 10L, seed = 1L)
+  x <- SummarizedExperiment::assay(sub, "counts", withDimnames = FALSE)
+  expect_s4_class(x, "IterableMatrix")
+  unlink(bp_dir, recursive = TRUE)                                      # held in memory: the directory is not read
+  expect_identical(unname(as.matrix(methods::as(x, "dgCMatrix"))),
+                   unname(as.matrix(Y[rownames(sub), colnames(sub)])))
+  expect_length(SingleCellExperiment::reducedDims(sub), 0L)
+})

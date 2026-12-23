@@ -82,6 +82,21 @@ changes stay ashr's.
   knockouts), so a null can be built in pieces run side by side. Every split
   is seeded by its own index, so the pieces' rows, in split order, are the
   whole null. `NULL` (default): every split.
+* `empirical_null_subset()` returns the part of a cds a null is fitted on: the
+  control cells, the null's genes (`gene_subsample`) in the order the null
+  takes them, and each BPCells assay copied into memory; reduced dimensions are
+  dropped. Given to `build_empirical_null()` in place of the cds, with the same
+  arguments, it gives the same null. Saved once (`saveRDS()`), it spares each
+  piece of a null built in pieces from loading the full count matrix, and each
+  fit from rereading it.
+
+## Same results, lower memory
+
+* The per-arm counts behind the count gates (`.efdr_arm_counts()`) are summed
+  over blocks of whole embryos (`block_cells`, default 50,000 cells) instead of
+  over every cell at once. The table is identical; the peak is about half
+  (GENE5 pax2a contrast 7.6 GB instead of 14.9 GB; GAP16 8.2 GB instead of
+  13.5 GB).
 
 # platt 0.2.0
 
