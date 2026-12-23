@@ -30,7 +30,8 @@ build_empirical_null(
   time_col = "timepoint",
   n_draws = 70L,
   statistic = c("unshrunken", "shrunken"),
-  thin_copies = 0L
+  thin_copies = 0L,
+  fit_splits = NULL
 )
 }
 \arguments{
@@ -99,6 +100,11 @@ Copy \code{c} of split \code{s} (c = 2 for the first thinned copy) thins with se
 null gene then carries its cell type's depth in its copy (see \code{\link[=efdr_depth]{efdr_depth()}}), and the null is trained
 with \code{\link[=train_efdr_model_by_depth]{train_efdr_model_by_depth()}}. Needs \code{collection_col}. 0 (default): no thinned copies, the null as
 before.}
+
+\item{fit_splits}{Which splits (fake knockouts) to fit, by index, so one null can be built in pieces run
+side by side. The splits, the genes and the cell types are chosen exactly as for the whole null, and every
+split is seeded by its own index, so a split's rows are the same whether it is fitted alone or with the
+rest; the rows of all the pieces, in split order, are the whole null. \code{NULL} (default): every split.}
 }
 \value{
 A tibble with one row per null gene test: cell_group, log_mean_expression, z,

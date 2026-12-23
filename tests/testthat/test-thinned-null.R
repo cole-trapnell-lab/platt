@@ -106,3 +106,40 @@ test_that("annotate_empirical_fdr_model prices each cell type with its depth bin
                                                              arm_cells = supp, gates = character(0), depth = depth)),
                "no tables by depth")
 })
+
+test_that("build_empirical_null(fit_splits): its pieces, in split order, are the whole null", {
+  skip_on_cran()
+  skip_if_not_installed("monocle3")
+  skip_if_not_installed("hooke")
+  # 18 control embryos in three collections at two timepoints, 30 cells of each of two cell types per embryo
+  set.seed(7)
+  emb <- data.frame(embryo_ID = sprintf("e%02d", 1:18), collection_batch = rep(c("c1", "c2", "c3"), each = 6),
+                    timepoint = rep(c("24", "48"), 9), stringsAsFactors = FALSE)
+  cells <- emb[rep(seq_len(nrow(emb)), each = 60), ]
+  cells$cell_type <- rep(rep(c("A", "B"), each = 30), nrow(emb))
+  cells$perturbation <- "ctrl-inj"
+  ng <- 40
+  Y <- matrix(stats::rpois(ng * nrow(cells), exp(stats::runif(ng, -1, 2))), ng, nrow(cells),
+              dimnames = list(paste0("g", seq_len(ng)), paste0("cell", seq_len(nrow(cells)))))
+  rownames(cells) <- colnames(Y)
+  cds <- suppressWarnings(monocle3::new_cell_data_set(methods::as(Y, "CsparseMatrix"), cell_metadata = cells,
+    gene_metadata = data.frame(id = rownames(Y), gene_short_name = rownames(Y), row.names = rownames(Y))))
+  args <- list(cds, sample_group = "embryo_ID", cell_group = "cell_type", control_ids = "ctrl-inj",
+               n_cell_types = 0L, nperm = 50L, batch_col = "collection_batch", null_draws = "collection_matched",
+               collection_sets = list(c("c1", "c2"), "c3"), n_draws = 3L, thin_copies = 1L, verbose = FALSE)
+  whole <- suppressMessages(suppressWarnings(do.call(build_empirical_null, args)))
+  p13 <- suppressMessages(suppressWarnings(do.call(build_empirical_null, c(args, list(fit_splits = c(3, 1))))))
+  p2 <- suppressMessages(suppressWarnings(do.call(build_empirical_null, c(args, list(fit_splits = 2)))))
+  expect_gt(nrow(whole), 0)
+  expect_null(attr(whole, "fit_splits"))
+  expect_identical(attr(p13, "fit_splits"), c(1L, 3L))
+  expect_setequal(unique(p13$split_rep), c(1L, 3L))
+  # every piece carries the whole null's draws
+  expect_identical(attr(p2, "null_draws"), attr(whole, "null_draws"))
+  g <- dplyr::bind_rows(p13, p2)
+  g <- g[order(g$split_rep, g$thin_copy, method = "radix"), , drop = FALSE]
+  # the same rows, column by column, to the last bit
+  cols <- function(d) stats::setNames(lapply(names(d), function(n) d[[n]]), names(d))
+  expect_identical(cols(g), cols(whole))
+  expect_error(do.call(build_empirical_null, c(args, list(fit_splits = 4))), "between 1 and 3")
+})

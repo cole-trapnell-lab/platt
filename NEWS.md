@@ -78,6 +78,10 @@ changes stay ashr's.
   table gains `efdr_depth` and `efdr_depth_bin`. `train_efdr_model()` refuses a
   null with thinned copies. `thin_copies = 0` (default) builds the null as
   before.
+* `build_empirical_null(fit_splits = )` fits only the given splits (fake
+  knockouts), so a null can be built in pieces run side by side. Every split
+  is seeded by its own index, so the pieces' rows, in split order, are the
+  whole null. `NULL` (default): every split.
 
 # platt 0.2.0
 

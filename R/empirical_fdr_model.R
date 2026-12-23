@@ -302,6 +302,10 @@ efdr_depth_bin <- function(depth) {
 #'   null gene then carries its cell type's depth in its copy (see [efdr_depth()]), and the null is trained
 #'   with [train_efdr_model_by_depth()]. Needs `collection_col`. 0 (default): no thinned copies, the null as
 #'   before.
+#' @param fit_splits Which splits (fake knockouts) to fit, by index, so one null can be built in pieces run
+#'   side by side. The splits, the genes and the cell types are chosen exactly as for the whole null, and every
+#'   split is seeded by its own index, so a split's rows are the same whether it is fitted alone or with the
+#'   rest; the rows of all the pieces, in split order, are the whole null. `NULL` (default): every split.
 #' @param nperm,cores,max_simultaneous_genes,seed,write_dir,verbose Pass-through / control.
 #' @return A tibble with one row per null gene test: cell_group, log_mean_expression, z,
 #'   zero_count_z (the likelihood-ratio z of a gene with no counts in one group, else NA),
@@ -336,7 +340,8 @@ build_empirical_null <- function(cds,
                                  time_col = "timepoint",
                                  n_draws = 70L,
                                  statistic = c("unshrunken", "shrunken"),
-                                 thin_copies = 0L) {
+                                 thin_copies = 0L,
+                                 fit_splits = NULL) {
   stopifnot(methods::is(cds, "cell_data_set"))
   null_draws <- match.arg(null_draws)
   statistic <- match.arg(statistic)
@@ -398,7 +403,11 @@ build_empirical_null <- function(cds,
   dir.create(write_dir, recursive = TRUE, showWarnings = FALSE)
   splits <- if (is.null(draws)) expand.grid(N = n_perturb_grid, rep = seq_len(max(1L, as.integer(n_reps))))
             else data.frame(N = lengths(draws$embryos), rep = draws$split_rep)
-  out <- purrr::map_dfr(seq_len(nrow(splits)), function(si) {
+  if (is.null(fit_splits)) fit_splits <- seq_len(nrow(splits))
+  fit_splits <- sort(unique(as.integer(fit_splits)))
+  if (anyNA(fit_splits) || any(fit_splits < 1L | fit_splits > nrow(splits)))
+    stop(sprintf("build_empirical_null: fit_splits must be split indices between 1 and %d", nrow(splits)))
+  out <- purrr::map_dfr(fit_splits, function(si) {
     N <- splits$N[si]; r <- splits$rep[si]
     if (is.null(draws)) {
       set.seed(seed + N + 1000L * (r - 1L))
@@ -484,6 +493,7 @@ build_empirical_null <- function(cds,
   if (!is.null(draws)) attr(out, "null_draws") <- draws
   attr(out, "statistic") <- statistic
   if (thin_copies > 0L) attr(out, "thin_copies") <- thin_copies
+  if (length(fit_splits) < nrow(splits)) attr(out, "fit_splits") <- fit_splits
   out
 }
 
