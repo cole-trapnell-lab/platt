@@ -16,8 +16,15 @@ assess_perturbation_effects(
   log_abund_detection_thresh = -5,
   min_lfc = 0,
   verbose = FALSE,
-  newdata = tibble()
+  newdata = tibble(),
+  p_adjust_method = "none"
 )
+}
+\arguments{
+\item{p_adjust_method}{How the loss and gain calls are corrected for multiple testing, as one global correction
+over every perturbation and cell group: any \code{stats::p.adjust()} method. The default \code{"none"} calls on the raw
+\verb{*_when_present_p_value} (\verb{< q_val}), as since 830539a (March 2025). \verb{*_when_present_q_val} holds the corrected
+value the calls use; with \code{"none"} that is the raw p-value.}
 }
 \description{
 Returns a table of summary stats for gains and losses that's used to assemble

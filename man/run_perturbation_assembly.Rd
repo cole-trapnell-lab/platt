@@ -36,7 +36,8 @@ run_perturbation_assembly(
   log_abund_detection_thresh = -5,
   batches_excluded_from_assembly = c(),
   component_col = "partition",
-  embryo_size_factors = NULL
+  embryo_size_factors = NULL,
+  p_adjust_method = "none"
 )
 }
 \arguments{
@@ -103,6 +104,9 @@ run_perturbation_assembly(
 \item{component_col}{Column name for component labels.}
 
 \item{embryo_size_factors}{Optional size factors for embryo data.}
+
+\item{p_adjust_method}{Multiple-testing correction for the loss and gain calls; passed to
+\code{assess_perturbation_effects()}. Default \code{"none"} (raw p-values).}
 }
 \value{
 An igraph object for the assembled mutant graph, or the WT graph on failure.
