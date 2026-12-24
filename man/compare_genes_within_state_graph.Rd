@@ -35,6 +35,7 @@ compare_genes_within_state_graph(
   profile = FALSE,
   profile_out = NULL,
   fit_method = c("closed_form", "monocle"),
+  batch_col = NULL,
   ...
 )
 }
@@ -89,6 +90,17 @@ Only the monocle fit uses it (see \code{fit_method}).}
 term, over all of a cell group's genes at once (see \code{closed_form_state_coefficients()}); "monocle"
 always calls \code{monocle3::fit_models()} in blocks of \code{max_simultaneous_genes}. With a nuisance term the
 monocle fit is used either way.}
+
+\item{batch_col}{Optional colData column holding each embryo's collection batch (e.g. "collection_batch").
+When given, each perturbation is fitted against the controls with a fixed batch term,
+\verb{~ 0 + perturbation + <batch_col>} (closed form, \code{closed_form_batch_coefficients()}): its effect is
+estimated within the batches holding both the perturbation and controls, the zero-count likelihood
+reads only those batches' UMIs, and the table gains \code{n_shared_batches}, \code{umi_pert_shared} and
+\code{umi_ctrl_shared} (genes with none are marked untested by \code{annotate_empirical_fdr_model()}), and
+\code{n_pert_pb_shared} / \code{n_ctrl_pb_shared} (each group's embryos with cells of the type in those
+batches: the embryos the contrast rests on). Needs
+\code{fit_method = "closed_form"}, no nuisance term, and one perturbation per call. \code{NULL} (default): no
+batch term.}
 
 \item{...}{Additional arguments.}
 

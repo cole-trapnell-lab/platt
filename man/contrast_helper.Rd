@@ -15,7 +15,10 @@ contrast_helper(
   n = NULL,
   ash.control = NULL,
   cv_threshold = NULL,
-  abs_expr_thresh = 0.001
+  abs_expr_thresh = 0.001,
+  disp = NULL,
+  counts = NULL,
+  cells = NULL
 )
 }
 \arguments{
@@ -36,6 +39,20 @@ contrast_helper(
 \item{ash.control}{A list of control parameters for the \code{ashr::ash} function, including \code{mixcompdist} and \code{mode}.}
 
 \item{cv_threshold}{A numeric value specifying the coefficient of variation threshold. Defaults to 10.}
+
+\item{disp}{Optional per-gene fitted dispersion, named by gene id (the fit's \code{disp_fit}). When given, a
+gene over \code{cv_threshold} is scored with the half-count standard error: a state with no counts (infinite
+standard error) is scored as if it held half a count, \code{sqrt(disp / 0.5)}, and the two sides' standard
+errors add in quadrature as for every other gene. When \code{NULL}, such a gene takes the smaller of the two
+standard errors (the previous rule, still used by the cell-state-graph contrasts).}
+
+\item{counts, cells}{Optional UMIs (raw counts; genes x states matrix, rownames gene ids) and cells
+(named numeric) per state. When both are given with \code{disp}, and each side is a single state, the
+result gains the columns \code{zero_count_z} and \code{zero_count_expected_umis}, and a gene with no counts in
+exactly one state has its \code{p_value} (the lfsr) replaced by the one from the count likelihood under the
+prior ashr fitted here (see \code{zero_count_scores()}). Its effect, standard error and shrunken effect are
+unchanged. The centring (when \code{ash.control$mode} gives an interval) then uses only the genes with UMIs
+in both states.}
 }
 \value{
 A tibble containing the contrast results, including raw and shrunken log fold changes, standard errors, p-values, and other metrics.

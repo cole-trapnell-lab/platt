@@ -2,7 +2,7 @@
 % Please edit documentation in R/empirical_fdr_model.R
 \name{annotate_empirical_fdr_model}
 \alias{annotate_empirical_fdr_model}
-\title{Annotate a DEG table with per-gene empirical p and BH FDR.}
+\title{Annotate a DEG table with per-gene empirical p and FDR.}
 \usage{
 annotate_empirical_fdr_model(
   model,
@@ -15,15 +15,19 @@ annotate_empirical_fdr_model(
   min_pseudobulks = .EFDR_MIN_PB,
   gates = .EFDR_DEFAULT_GATES,
   min_replicate_embryos = .EFDR_MIN_REP_EMB,
-  group_col = "cell_group"
+  group_col = "cell_group",
+  fdr_rule = c("tail", "both"),
+  statistic = NULL,
+  depth = NULL
 )
 }
 \arguments{
 \item{model}{An \code{efdr_model} from \code{\link[=train_efdr_model]{train_efdr_model()}}.}
 
 \item{deg_tbl}{DEG table with \code{gene_short_name}, \code{cell_group},
-\code{log_mean_expression}, and either \code{z} or \code{perturb_to_ctrl_shrunken_lfc} +
-\code{perturb_to_ctrl_shrunken_lfc_se}.}
+\code{log_mean_expression}, and either \code{z} or the columns \code{statistic} is formed from
+(\code{perturb_to_ctrl_raw_lfc} + \code{perturb_to_ctrl_raw_lfc_se}, or \code{perturb_to_ctrl_shrunken_lfc} +
+\code{perturb_to_ctrl_shrunken_lfc_se}).}
 
 \item{log_ratio}{Deprecated / ignored (the tail is conditioned on the actual
 per-cell-type arm cell count, not a single global sampling ratio).}
@@ -42,7 +46,9 @@ conditioned on. Genes in cell types with no match fall back to ashr only.}
 
 \item{gates}{Character vector of the uncallability gates to APPLY, from
 \code{.EFDR_GATES}. Defaults to \code{.EFDR_DEFAULT_GATES} = \code{too_few_embryos},
-\code{not_replicated}, \code{too_few_cells}. The previous policy's other five gates
+\code{not_replicated}, \code{too_few_cells}, \code{no_shared_batch_umis} (the last fires only on a table from a fit
+with a collection batch term, which carries \code{n_shared_batches}, \code{umi_pert_shared} and
+\code{umi_ctrl_shared}). The previous policy's other five gates
 (\code{not_detected_anywhere}, \code{gain_from_zero}, \code{gain_no_counts},
 \code{loss_from_trace}, and \code{flat_cell_floor}, the retired per-experiment cell
 floor K) are off by default because each is subsumed; pass them explicitly
@@ -56,13 +62,32 @@ least one arm for the \code{not_replicated} gate to pass it (default
 \code{.EFDR_MIN_REP_EMB} = 2). Needs \code{counts} to carry \code{n_emb_ctrl} / \code{n_emb_pert}
 (produced by \code{.efdr_arm_counts}); without them nothing is gated on this axis.}
 
-\item{group_col}{Column to BH-adjust within (default \code{cell_group}).}
+\item{group_col}{Column the FDR is computed within (default \code{cell_group}).}
+
+\item{fdr_rule}{How \code{empirical_p} and \code{empirical_fdr} are formed. \code{"tail"} (default): the tail p alone,
+Benjamini-Hochberg within \code{group_col} over the tested genes; a gene with no defined statistic
+(non-finite z, or standard error not positive) or no tail p is not callable (p = 1).}
+
+\item{statistic}{The DEG statistic z the tail tables price: "unshrunken" (\code{raw_lfc / raw_lfc_se}) or
+"shrunken" (\code{shrunken_lfc / shrunken_lfc_se}). \code{NULL} (default): the one the model's null was built on
+(\code{model$statistic}; a model without it is "shrunken"). Naming a different one is an error, since the
+tables would price a statistic they were not trained on. \code{"both"}: the
+previous rule, which also required ashr's s-value (see Details).}
+
+\item{depth}{For a model trained by depth (\code{\link[=train_efdr_model_by_depth]{train_efdr_model_by_depth()}}), required: each cell type's
+depth in this contrast, a data.frame with \code{cell_group} and \code{depth} (see \code{\link[=efdr_depth]{efdr_depth()}}). Each cell type's
+genes are priced with the model of its depth bin; a cell type with no depth reads full depth. Every
+\code{group_col} group must fall in one bin, so BH within it is unchanged. Given with any other model, an
+error.}
 }
 \value{
-\code{deg_tbl} with added \code{empirical_p} and \code{empirical_fdr}.
+\code{deg_tbl} with added \code{empirical_p}, \code{empirical_fdr} and \code{statistic_undefined}; with \code{depth}, also
+\code{efdr_depth} and \code{efdr_depth_bin}, and the \code{efdr_stats} counts summed over the bins with
+\code{depth_bin_cell_types} (cell types priced per bin) and \code{depth_bin_tables} (the bin whose tables priced
+them).
 }
 \description{
-Annotate a DEG table with per-gene empirical p and BH FDR.
+Annotate a DEG table with per-gene empirical p and FDR.
 }
 \details{
 The tail null is conditioned on \strong{expression x thin-arm cell count}
@@ -70,5 +95,24 @@ The tail null is conditioned on \strong{expression x thin-arm cell count}
 kept while a thin-arm sampling artifact of the same |z| is demoted. Each call
 is matched on \code{min(n_ctrl_cells, n_pert_cells)} (the thinner arm) and the sign
 of the effect \strong{in that thin arm}, which generalizes to perturbation-heavy
-designs (where the control arm is the thin one). \code{empirical_p = max(p_ashr, p_tail)}: the empirical step may only \emph{demote} a call ashr made.
+designs (where the control arm is the thin one). Under the default \code{fdr_rule = "tail"},
+\code{empirical_p = p_tail} and \code{empirical_fdr = BH(p_tail)} within \code{group_col}. Under \code{fdr_rule = "both"},
+\code{empirical_p = max(p_ashr, p_tail)}: the empirical step may only \emph{demote} a call ashr made, and
+\code{empirical_fdr = max(s-value(p_ashr), BH(p_tail))} within \code{group_col}: ashr's s-value (the mean lfsr of
+every gene with an lfsr no larger, the estimated false sign rate among the genes called at that lfsr;
+see \code{.efdr_svalue()}) on the ashr side, Benjamini-Hochberg on the tail side. Both are taken over the
+tested genes only: a gene stopped by an applied gate is not a test, so it does not enter the s-value or
+BH's count, and gets 1.
 }
+\section{Tail p, by embryos and for zero-count genes}{
+ When the model has embryo-matched tables
+(\code{by_embryos}, see \code{\link[=train_efdr_model]{train_efdr_model()}}), a gene's tail p is read from the table of the nearest
+embryo knot to the embryos in its contrast's thinner group (\code{n_pert_pb} or \code{n_ctrl_pb} from
+\code{support}; without them, the most embryos detecting any gene of the cell type in that group); the
+pooled table is used where that count is missing. A gene the DEG test scored from the count
+likelihood (a finite \code{zero_count_z}: no counts in exactly one group) takes its tail p from the
+model's \code{zero_count_null} instead, where one is available for its knot and direction. A knot's table
+that carries a tail \code{curve} prices a |z| past its top quantile from that curve rather than at the
+table's 0.001 floor; the zero-count null is never extended.
+}
+

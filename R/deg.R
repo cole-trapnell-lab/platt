@@ -1254,6 +1254,16 @@ collect_coefficients_for_shrinkage <- function(cds, model_tbl, abs_expr_thresh, 
 #'   term, over all of a cell group's genes at once (see `closed_form_state_coefficients()`); "monocle"
 #'   always calls `monocle3::fit_models()` in blocks of `max_simultaneous_genes`. With a nuisance term the
 #'   monocle fit is used either way.
+#' @param batch_col Optional colData column holding each embryo's collection batch (e.g. "collection_batch").
+#'   When given, each perturbation is fitted against the controls with a fixed batch term,
+#'   `~ 0 + perturbation + <batch_col>` (closed form, `closed_form_batch_coefficients()`): its effect is
+#'   estimated within the batches holding both the perturbation and controls, the zero-count likelihood
+#'   reads only those batches' UMIs, and the table gains `n_shared_batches`, `umi_pert_shared` and
+#'   `umi_ctrl_shared` (genes with none are marked untested by `annotate_empirical_fdr_model()`), and
+#'   `n_pert_pb_shared` / `n_ctrl_pb_shared` (each group's embryos with cells of the type in those
+#'   batches: the embryos the contrast rests on). Needs
+#'   `fit_method = "closed_form"`, no nuisance term, and one perturbation per call. `NULL` (default): no
+#'   batch term.
 #' @param filter_mode Gene filtering strategy ("global" uses aggregate detection, "by_background_count" uses per-cell-type background rates).
 #' @param perf_summary_path Optional path to a TSV where runtime and filtering diagnostics will be appended.
 #' @param profile Whether to enable Rprof profiling for the DEG run.
@@ -1297,6 +1307,7 @@ compare_genes_within_state_graph <- function(ccs,
                                              profile = FALSE,
                                              profile_out = NULL,
                                              fit_method = c("closed_form", "monocle"),
+                                             batch_col = NULL,
                                              ...) {
   # to do make sure that ccs and state graph match
   # check if all nodes in the state graph exist in the cds
@@ -1306,6 +1317,13 @@ compare_genes_within_state_graph <- function(ccs,
   # }
   filter_mode <- .match_filter_mode(filter_mode)
   fit_method <- match.arg(fit_method)
+  if (!is.null(batch_col)) {
+    if (fit_method != "closed_form" || stringr::str_replace_all(nuisance_model_formula_str, "~", "") != "0")
+      stop("batch_col needs fit_method = \"closed_form\" and no nuisance term")
+    if (!batch_col %in% colnames(colData(ccs@cds)))
+      stop("batch_col: column '", batch_col, "' is not in the cells' colData")
+    message("DEG fit with a collection batch term: ~ 0 + perturbation + ", batch_col)
+  }
   perf_enabled <- is.null(perf_summary_path) == FALSE
   if (perf_enabled) {
     dir.create(dirname(perf_summary_path), recursive = TRUE, showWarnings = FALSE)
@@ -1595,6 +1613,7 @@ compare_genes_within_state_graph <- function(ccs,
               max_simultaneous_genes = max_simultaneous_genes,
               fit_method = fit_method,
               nuisance_model_formula_str = nuisance_model_formula_str,
+              batch_col = batch_col,
               min_cells_per_pseudobulk = min_cells_per_pseudobulk,
               write_dir = write_dir,
               cv_threshold = cv_threshold,
@@ -1716,6 +1735,8 @@ compare_genes_within_state_graph <- function(ccs,
 #'   "monocle" fits each gene with `monocle3::fit_models()` in blocks of `max_simultaneous_genes`, with a
 #'   trend per block. With a nuisance term (e.g. a time spline) there is no closed form and the monocle
 #'   fit is used either way.
+#' @param batch_col Optional colData column of the pseudobulks holding each one's collection batch; see
+#'   `compare_genes_within_state_graph()`. Needs one perturbation and the closed-form fit.
 #' @param return_perf Logical. Whether to return performance diagnostics alongside results.
 #'
 #' @return A data frame with perturbation effects, or NULL if write_dir is specified.
@@ -1760,6 +1781,7 @@ compare_gene_expression_within_node <- function(cell_group,
                                                 cores = 1,
                                                 max_simultaneous_genes = NULL,
                                                 fit_method = c("closed_form", "monocle"),
+                                                batch_col = NULL,
                                                 cv_threshold = NULL,
                                                 return_perf = FALSE,
                                                 alpha = 0.05,
@@ -1963,12 +1985,27 @@ compare_gene_expression_within_node <- function(cell_group,
   n_models_total <- 0
   n_models_non_fail <- 0
   message(paste0("\tregressing with formula ", full_model_str))
+  batch_parts <- NULL
+  if (!is.null(batch_col)) {
+    if (fit_method != "closed_form" || nuisance_model_formula_str != "0")
+      stop("batch_col needs fit_method = \"closed_form\" and no nuisance term")
+    if (length(control_ids) != 1)
+      stop("batch_col: expected one (relabelled) control level, got ", paste(control_ids, collapse = "/"))
+    batch_parts <- .contrast_batch_parts(cg_pb_cds, "perturbation", batch_col, control_ids)
+    if (is.null(batch_parts))
+      stop("batch_col: expected ", control_ids, " + one perturbation in ", cell_group, ", got ",
+           paste(levels(factor(colData(cg_pb_cds)$perturbation)), collapse = "/"))
+    message("\tcollection batch term: ", length(batch_parts$shared), " batch(es) hold both ", batch_parts$oth,
+            " and ", control_ids, " (", paste(batch_parts$shared, collapse = ", "), ")")
+  }
   if (fit_method == "closed_form" && nuisance_model_formula_str == "0") {
     # ~ 0 + perturbation alone: the closed form of the same quasi-Poisson fit, over all genes at once
     # (see closed_form_state_coefficients). Levels with no pseudobulks here get no column, as in
-    # fit_models, which drops their aliased coefficient.
+    # fit_models, which drops their aliased coefficient. With batch_col, ~ 0 + perturbation + batch
+    # (closed_form_batch_coefficients).
     message("\tclosed-form fit over all ", nrow(cg_pb_cds), " genes")
-    cf <- closed_form_state_coefficients(cg_pb_cds, term = "perturbation", abs_expr_thresh = abs_expr_thresh)
+    cf <- closed_form_state_coefficients(cg_pb_cds, term = "perturbation", abs_expr_thresh = abs_expr_thresh,
+                                         batch_col = batch_col, control_level = control_ids[1])
     gene_ids <- rownames(cf$coefficients)
     pb_coeffs <- list(
       coefficients = cf$coefficients,
@@ -2085,6 +2122,22 @@ compare_gene_expression_within_node <- function(cell_group,
 
   cell_perturbations <- left_join(cell_perturbations, perturb_sf_summary, by = c("term" = "perturbation"))
 
+  # UMIs per gene and perturbation from the cells themselves, for genes with no counts in one group
+  # (contrast_helper scores those from the count likelihood). Never fatal: without them those genes keep
+  # ashr's lfsr from the half-count standard error.
+  # With a batch term, only the batches holding both groups (the effect is estimated from those alone); none
+  # shared: no UMIs, so no zero-count scoring and the centring keeps its previous rule (all genes are untested).
+  raw_umis <- tryCatch({
+    if (is.null(batch_parts)) .raw_umis_by_perturbation(ccs, cg_pb_cds)
+    else if (length(batch_parts$shared)) .raw_umis_by_perturbation(ccs, cg_pb_cds[, batch_parts$bt %in% batch_parts$shared])
+    else NULL
+  }, error = function(e) {
+    warning(sprintf("%s: raw UMI totals unavailable (%s); zero-count genes keep the half-count lfsr", cell_group, conditionMessage(e)), call. = FALSE)
+    NULL
+  })
+  if (!is.null(batch_parts) && length(batch_parts$shared) && is.null(raw_umis))
+    stop(sprintf("%s: collection batch term needs the shared batches' UMIs, which are unavailable", cell_group))
+
   message(paste("\tcomputing contrasts for", unique(perturbation_ids)))
   cell_perturbations <- cell_perturbations %>%
     mutate(perturb_effects = purrr::map(
@@ -2099,7 +2152,10 @@ compare_gene_expression_within_node <- function(cell_group,
           prefix = "perturb_to_ctrl",
           ash.control = list(mode = expected_effect_mode_interval),
           cv_threshold = cv_threshold,
-          abs_expr_thresh = abs_expr_thresh
+          abs_expr_thresh = abs_expr_thresh,
+          disp = pb_coeffs$disp_fit,
+          counts = raw_umis$counts,
+          cells = raw_umis$cells
         )
         if (!is.null(res$error)) {
           message(sprintf("%s contrast %s vs Control failed: %s", cell_group, .x, res$error$message))
@@ -2132,6 +2188,18 @@ compare_gene_expression_within_node <- function(cell_group,
         dplyr::mutate(., id = ids_fill)
       } else {
         .
+      } } %>%
+    # with a batch term: how many batches hold both groups, and each group's UMIs in them (the genes with
+    # none carry no information about the contrast; annotate_empirical_fdr_model marks them untested)
+    { if (is.null(batch_parts)) . else {
+        u <- function(lv) if (is.null(raw_umis)) rep(0, nrow(.)) else
+          as.numeric(raw_umis$counts[match(.$id, rownames(raw_umis$counts)), lv])
+        sh <- batch_parts$bt %in% batch_parts$shared
+        dplyr::mutate(., n_shared_batches = length(batch_parts$shared),
+                      umi_pert_shared = u(batch_parts$oth), umi_ctrl_shared = u(control_ids[1]),
+                      # embryos (this cell type's pseudobulks) in the batches holding both groups: the only
+                      # embryos the batch-term contrast is estimated from (McClintock warns when controls are few)
+                      n_pert_pb_shared = sum(batch_parts$isc & sh), n_ctrl_pb_shared = sum(!batch_parts$isc & sh))
       } } %>%
     dplyr::left_join(gene_map, by = "id") %>%
     dplyr::group_by(term) %>%
@@ -2554,6 +2622,145 @@ state_support_from_ccs <- function(ccs, pb_cds, genes = rownames(pb_cds), state_
 }
 
 
+#' Score genes with no counts in exactly one of two states from the count likelihood
+#'
+#' For a gene with `K` UMIs in one state and none in the other, the data say one thing: the empty state's
+#' rate is below about one UMI in the cells it had. An effect with a standard error cannot carry that: the
+#' half-count standard error gives such a gene a z near 2 whether 3 UMIs were expected in the empty state
+#' or 300. This function scores the gene from the likelihood itself.
+#'
+#' Let `E` be the UMIs expected in the empty state at no (centred) effect: the other state's UMIs times
+#' the ratio of the two states' exposures. That ratio is read off the fit, as the median over genes with
+#' at least `offset_min_umis` UMIs in both states of log(UMIs 1 / UMIs 2) minus the centred effect (when
+#' at least `offset_min_genes` genes qualify), else taken as the ratio of the states' cells shifted by the
+#' centring. Given the `K` UMIs seen, the probability that all of them fall in the other state when the
+#' true effect is `x` is `(1 + (E / K) exp(s x))^-(K / disp)`, with `s = +1` when state 1 is the empty one
+#' (`x` is state 1 minus state 2) and `-1` when state 2 is: the Poisson likelihood conditioned on the
+#' total, raised to `1 / disp` (quasi-Poisson). `disp` is the fit's dispersion on the UMI scale, the
+#' non-empty state's squared standard error times its UMIs, never taken below `disp_floor`: under a
+#' dispersion below 1 a gene would claim more evidence than counting alone allows (at equal rates the
+#' chance that all `K` UMIs land in one state is exactly `(1 + E / K)^-K`).
+#'
+#' The lfsr is the posterior probability, under ashr's fitted prior `g` (a point mass at zero plus
+#' uniforms), that the effect is zero or has the other sign, computed as ashr computes it but with this
+#' likelihood in place of the normal one (`.unimix_lfsr()`). The z returned is the likelihood-ratio z for
+#' no effect, `sqrt(2 (K / disp) log(1 + E / K))`, negative when state 1 is the empty one: the statistic
+#' the empirical null prices these genes on.
+#'
+#' @param effect Centred effect per gene (state 1 minus state 2).
+#' @param centre The value subtracted from the raw effects (0 when they were not centred).
+#' @param umis_1,umis_2 UMIs per gene in each state (raw counts, summed over the state's cells).
+#' @param cells_1,cells_2 Cells in each state.
+#' @param se_1,se_2 Standard error of each state's estimate (infinite for a state with no counts).
+#' @param g ashr's fitted prior (`fitted_g`, class `unimix`). With any other prior, or `NULL` (a failed
+#'   fit), no lfsr is computed.
+#' @param disp_floor Smallest dispersion used.
+#' @param offset_min_umis,offset_min_genes See above.
+#' @return A list of per-gene vectors: `scored` (logical: the lfsr below replaces ashr's), `lfsr`, `z` and
+#'   `expected_umis` (`z` and `expected_umis` are given for every gene with one empty state and a finite
+#'   z; `lfsr` only where scored).
+#' @keywords internal
+zero_count_scores <- function(effect, centre = 0, umis_1, umis_2, cells_1, cells_2, se_1, se_2, g,
+                              disp_floor = 1, offset_min_umis = 20, offset_min_genes = 30L) {
+  n <- length(effect)
+  umis_1 <- as.numeric(umis_1); umis_2 <- as.numeric(umis_2)
+  out <- list(scored = rep(FALSE, n), lfsr = rep(NA_real_, n), z = rep(NA_real_, n), expected_umis = rep(NA_real_, n))
+  one_empty <- is.finite(umis_1) & is.finite(umis_2) & xor(umis_1 == 0, umis_2 == 0)
+  if (!any(one_empty)) return(out)
+  both <- is.finite(umis_1) & is.finite(umis_2) & umis_1 >= offset_min_umis & umis_2 >= offset_min_umis & is.finite(effect)
+  offset <- if (sum(both) >= offset_min_genes) stats::median(log(umis_1[both] / umis_2[both]) - effect[both])
+            else log(cells_1 / cells_2) + centre
+  k_other <- pmax(umis_1, umis_2)
+  expected <- ifelse(umis_1 == 0, umis_2 * exp(offset), umis_1 * exp(-offset))
+  se_other <- ifelse(umis_1 == 0, se_2, se_1)
+  phi <- pmax(se_other^2 * k_other, disp_floor)
+  z <- sqrt(2 * k_other * log1p(expected / k_other) / phi)
+  ok <- one_empty & is.finite(z) & z > 0 & is.finite(effect)
+  if (!any(ok)) return(out)
+  w <- which(ok)
+  empty_1 <- umis_1[w] == 0
+  out$expected_umis[w] <- expected[w]
+  out$z[w] <- ifelse(empty_1, -z[w], z[w])
+  if (is.null(g) || !inherits(g, "unimix")) return(out)
+  out$lfsr[w] <- .unimix_lfsr(g, nq = k_other[w] / phi[w], r = expected[w] / k_other[w], sgn = ifelse(empty_1, 1, -1))
+  out$scored[w] <- TRUE
+  out
+}
+
+# lfsr under ashr's fitted prior (unimix: a point mass at zero plus uniforms on [a_k, b_k]) for the
+# zero-count likelihood L(x) = (1 + r exp(sgn x))^-nq, one gene per element of nq / r / sgn. The posterior
+# is integrated on a grid holding every breakpoint of the prior and zero (trapezoids, spacing at most
+# `hmax`, at least `m` pieces between breakpoints). The lfsr is ashr's (compute_lfsr): the smaller of the
+# two sign probabilities plus the probability of zero. With a normal likelihood in place of L this
+# reproduces ashr's own lfsr to about 5e-5.
+.unimix_lfsr <- function(g, nq, r, sgn, m = 30L, hmax = 0.04, chunk = 1500L) {
+  .unimix_posterior(g, function(x, ix) -nq[ix] * log1p(r[ix] * exp(outer(sgn[ix], x))), length(nq),
+                    m = m, hmax = hmax, chunk = chunk)$lfsr
+}
+
+# Posterior mean, sd and lfsr under a unimix prior for any log-likelihood llfun(x, ix): a matrix, one row per
+# gene in ix, one column per value of x.
+.unimix_posterior <- function(g, llfun, n, m = 30L, hmax = 0.04, chunk = 1500L) {
+  point <- (g$b - g$a) < 1e-12; keep <- g$pi > 1e-12
+  pi0 <- sum(g$pi[point & keep])
+  ua <- g$a[!point & keep]; ub <- g$b[!point & keep]; up <- g$pi[!point & keep]
+  if (!length(up)) return(list(pm = rep(0, n), psd = rep(0, n), lfsr = rep(1, n)))   # all mass at zero
+  br <- sort(unique(c(ua, ub, 0)))
+  x <- c(unlist(lapply(seq_len(length(br) - 1L), function(i) {
+    k <- max(m, ceiling((br[i + 1L] - br[i]) / hmax))
+    seq(br[i], br[i + 1L], length.out = k + 1L)[-(k + 1L)]
+  })), br[length(br)])
+  G <- length(x); dx <- diff(x)
+  ia <- match(ua, x); ib <- match(ub, x); i0 <- match(0, x); wt <- up / (ub - ua)
+  stopifnot(!anyNA(c(ia, ib, i0)))
+  res <- list(pm = numeric(n), psd = numeric(n), lfsr = numeric(n))
+  for (ix in split(seq_len(n), ceiling(seq_len(n) / chunk))) {
+    nn <- length(ix)
+    ll <- llfun(x, ix); ll0 <- llfun(0, ix)[, 1]
+    mx <- pmax(do.call(pmax, as.data.frame(ll)), ll0)
+    L <- exp(ll - mx); L0 <- exp(ll0 - mx)
+    cum <- function(M) {                                   # integral from x[1] to each grid point (trapezoids)
+      tr <- (M[, -1L, drop = FALSE] + M[, -G, drop = FALSE]) * rep(dx / 2, each = nn)
+      for (j in seq_len(G - 1L)[-1L]) tr[, j] <- tr[, j] + tr[, j - 1L]
+      cbind(0, tr)
+    }
+    xr <- rep(x, each = nn)
+    C0 <- cum(L); C1 <- cum(L * xr); C2 <- cum(L * xr^2)
+    between <- function(C, hi, lo) drop((C[, hi, drop = FALSE] - C[, lo, drop = FALSE]) %*% wt)
+    total <- pi0 * L0 + between(C0, ib, ia)
+    negative <- between(C0, pmin(ib, i0), pmin(ia, i0)) / total
+    zero <- pi0 * L0 / total
+    pm <- between(C1, ib, ia) / total
+    res$pm[ix] <- pm
+    res$psd[ix] <- sqrt(pmax(between(C2, ib, ia) / total - pm^2, 0))
+    res$lfsr[ix] <- ifelse(negative > 0.5 * (1 - zero), 1 - negative, negative + zero)
+  }
+  res
+}
+
+# UMIs (raw counts) per gene and perturbation in one cell group, summed over the cells behind its
+# pseudobulks, and the cells in each perturbation. The pseudobulks hold size-factor-normalised values;
+# the zero-count likelihood in contrast_helper needs the counts themselves. NULL if no cell maps.
+.raw_umis_by_perturbation <- function(ccs, cg_pb_cds) {
+  cga <- ccs@metadata[["cell_group_assignments"]]
+  pb_ids <- colnames(cg_pb_cds)
+  cell_pb <- paste(cga$group_id, "cell_group", sep = "_")
+  keep <- cell_pb %in% pb_ids & rownames(cga) %in% colnames(ccs@cds)
+  if (!any(keep)) return(NULL)
+  pert <- colData(cg_pb_cds)$perturbation
+  lev <- if (is.factor(pert)) levels(pert) else sort(unique(as.character(pert)))
+  cell_pert <- as.character(pert)[match(cell_pb[keep], pb_ids)]
+  # dgCMatrix, not the generic CsparseMatrix: a BPCells-backed matrix converts only to the former
+  X <- methods::as(SingleCellExperiment::counts(ccs@cds)[rownames(cg_pb_cds), rownames(cga)[keep], drop = FALSE],
+                   "dgCMatrix")
+  A <- Matrix::sparseMatrix(i = seq_along(cell_pert), j = match(cell_pert, lev), x = 1,
+                            dims = c(length(cell_pert), length(lev)), dimnames = list(NULL, lev))
+  K <- as.matrix(X %*% A)
+  dimnames(K) <- list(rownames(cg_pb_cds), lev)
+  list(counts = K, cells = stats::setNames(as.numeric(table(factor(cell_pert, levels = lev))), lev))
+}
+
+
 #' The reverse of a contrast_helper result
 #'
 #' contrast_helper(b, a) is the mirror of contrast_helper(a, b): the thresholded effects and the
@@ -2590,6 +2797,18 @@ mirror_contrast <- function(res, from, to) {
 #' @param prefix An optional prefix to add to the column names of the resulting data frame.
 #' @param ash.control A list of control parameters for the `ashr::ash` function, including `mixcompdist` and `mode`.
 #' @param cv_threshold A numeric value specifying the coefficient of variation threshold. Defaults to 10.
+#' @param disp Optional per-gene fitted dispersion, named by gene id (the fit's `disp_fit`). When given, a
+#'   gene over `cv_threshold` is scored with the half-count standard error: a state with no counts (infinite
+#'   standard error) is scored as if it held half a count, `sqrt(disp / 0.5)`, and the two sides' standard
+#'   errors add in quadrature as for every other gene. When `NULL`, such a gene takes the smaller of the two
+#'   standard errors (the previous rule, still used by the cell-state-graph contrasts).
+#' @param counts,cells Optional UMIs (raw counts; genes x states matrix, rownames gene ids) and cells
+#'   (named numeric) per state. When both are given with `disp`, and each side is a single state, the
+#'   result gains the columns `zero_count_z` and `zero_count_expected_umis`, and a gene with no counts in
+#'   exactly one state has its `p_value` (the lfsr) replaced by the one from the count likelihood under the
+#'   prior ashr fitted here (see `zero_count_scores()`). Its effect, standard error and shrunken effect are
+#'   unchanged. The centring (when `ash.control$mode` gives an interval) then uses only the genes with UMIs
+#'   in both states.
 #'
 #' @return A tibble containing the contrast results, including raw and shrunken log fold changes, standard errors, p-values, and other metrics.
 #'
@@ -2625,7 +2844,10 @@ contrast_helper <- function(state_1,
                             n = NULL, 
                             ash.control = NULL,
                             cv_threshold = NULL, 
-                            abs_expr_thresh = 1e-3) {
+                            abs_expr_thresh = 1e-3,
+                            disp = NULL,
+                            counts = NULL,
+                            cells = NULL) {
   # Validate column presence
   state_1 <- intersect(state_1, colnames(PEM))
   state_2 <- intersect(state_2, colnames(PEM_2))
@@ -2699,10 +2921,22 @@ contrast_helper <- function(state_1,
     
     effect_est = state_1_effects_thresholded[ids] - state_2_effects_thresholded[ids]
     
-    # does it make sense to use 
-    # things that have been cv thresholded have been capped, take the smaller std error
+    if (is.null(disp)) {
+      # previous rule: things that have been cv thresholded have been capped, take the smaller std error
+      high_cv_se <- pmin(state_1_effects_se[ids], state_2_effects_se[ids])
+    } else {
+      # half-count standard error: a side with no counts (infinite standard error) is scored as half a count,
+      # sqrt(disp / 0.5), and the two sides add in quadrature. The smaller-SE rule scored an empty side as if
+      # it carried no uncertainty at all, so a gene absent from a few embryos looked as certain as the other side.
+      # A gene with no fitted dispersion keeps the previous rule.
+      half <- 2 * as.numeric(disp[ids])
+      v1 <- ifelse(is.finite(state_1_effects_se[ids]), state_1_effects_se[ids]^2, half)
+      v2 <- ifelse(is.finite(state_2_effects_se[ids]), state_2_effects_se[ids]^2, half)
+      high_cv_se <- ifelse(is.finite(v1) & is.finite(v2), sqrt(v1 + v2),
+                           pmin(state_1_effects_se[ids], state_2_effects_se[ids]))
+    }
     se_est <- ifelse(cv_max > cv_threshold,
-                     pmin(state_1_effects_se[ids], state_2_effects_se[ids]),
+                     high_cv_se,
                      sqrt(state_1_effects_se[ids]^2 + state_2_effects_se[ids]^2))
     
     
@@ -2712,6 +2946,7 @@ contrast_helper <- function(state_1,
 
   up_down_large_effect_skew <- NA
   effect_skewness_classic <- NA
+  centre_applied <- 0
   if (length(coefficient_mode) >= 2) {
     extreme_effect_upper_thresh <- max(coefficient_mode[1:2])
     extreme_effect_lower_thresh <- min(coefficient_mode[1:2])
@@ -2733,10 +2968,27 @@ contrast_helper <- function(state_1,
       median(x)
     }
 
-    effect_mode_range <- effect_est[effect_est > extreme_effect_lower_thresh & effect_est < extreme_effect_upper_thresh]
+    in_window <- effect_est > extreme_effect_lower_thresh & effect_est < extreme_effect_upper_thresh
+    effect_mode_range <- effect_est[in_window]
     coefficient_mode <- numerical_mode(effect_mode_range)
+    # Centre on the genes with UMIs in BOTH groups when the per-state UMIs are given (one state a side):
+    # a gene with no UMIs in one group sits at that group's floor value, and enough of them set the median
+    # of all genes and shift every effect in the cell type. If no gene qualifies, the median of all genes
+    # in the window is kept.
+    if (!is.null(counts) && length(state_1) == 1 && length(state_2) == 1 &&
+        all(c(state_1, state_2) %in% colnames(counts))) {
+      rk <- match(ids, rownames(counts))
+      both <- !is.na(rk) & counts[rk, state_1] > 0 & counts[rk, state_2] > 0
+      both[is.na(both)] <- FALSE
+      if (any(both & in_window)) {
+        coefficient_mode <- numerical_mode(effect_est[both & in_window])
+      } else {
+        message("contrast_helper: no gene has UMIs in both groups; centring on all genes in the window")
+      }
+    }
 
     effect_est <- effect_est - coefficient_mode
+    centre_applied <- coefficient_mode
   }
 
   shrunken_res <- tryCatch(
@@ -2756,6 +3008,26 @@ contrast_helper <- function(state_1,
     }
   )
 
+  # A gene with no counts in exactly one of the two states. The half-count standard error gives every such
+  # gene about the same z (near 2) however many counts were expected where none were seen, so ashr cannot
+  # tell 3 expected from 300. Its lfsr is recomputed from the count likelihood under the prior ashr has just
+  # fitted to this contrast (zero_count_scores). Everything else about the row stays as ashr left it,
+  # including the shrunken effect and its standard error.
+  lfsr <- shrunken_res$result$lfsr
+  zero_count <- NULL
+  if (!is.null(disp) && !is.null(counts) && !is.null(cells) && length(state_1) == 1 && length(state_2) == 1 &&
+      all(c(state_1, state_2) %in% colnames(counts)) && all(c(state_1, state_2) %in% names(cells))) {
+    rk <- match(ids, rownames(counts))
+    zero_count <- zero_count_scores(
+      effect = effect_est, centre = centre_applied,
+      umis_1 = counts[rk, state_1], umis_2 = counts[rk, state_2],
+      cells_1 = cells[[state_1]], cells_2 = cells[[state_2]],
+      se_1 = state_1_effects_se[ids], se_2 = state_2_effects_se[ids],
+      g = shrunken_res$fitted_g
+    )
+    lfsr[zero_count$scored] <- zero_count$lfsr[zero_count$scored]
+  }
+
  contrast_res <- tidyr::tibble(
     id = ids, # row.names(PEM),
     raw_lfc = effect_est,
@@ -2763,12 +3035,16 @@ contrast_helper <- function(state_1,
     raw_p_value = pnorm(abs(effect_est), sd = se_est, lower.tail = FALSE),
     shrunken_lfc = shrunken_res$result$PosteriorMean,
     shrunken_lfc_se = shrunken_res$result$PosteriorSD,
-    p_value = shrunken_res$result$lfsr,
+    p_value = lfsr,
     # ash_mixcompdist=ash.mixcompdist,
     effect_skew = up_down_large_effect_skew,
     log_mean_expression,
     coefficient_mode
   )
+  if (!is.null(zero_count)) {
+    contrast_res$zero_count_z <- zero_count$z
+    contrast_res$zero_count_expected_umis <- zero_count$expected_umis
+  }
 
   if (!is.null(prefix)) {
     colnames(contrast_res)[2:7] <- paste(prefix, colnames(contrast_res)[2:7], sep = "_")
