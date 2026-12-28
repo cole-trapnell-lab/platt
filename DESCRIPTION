@@ -1,6 +1,6 @@
 Package: platt
 Title: Lineage graph construction from time series and perturbation data
-Version: 0.3.0
+Version: 0.3.1
 Authors@R: c(
     person(given = "Madeleine",
            family = "Duran",
@@ -40,7 +40,8 @@ Remotes:
     bioc::limma
 Suggests: 
     testthat (>= 3.0.0),
-    Matrix
+    Matrix,
+    edgeR
 Config/testthat/edition: 3
 VignetteBuilder: knitr
 Language: en-US
