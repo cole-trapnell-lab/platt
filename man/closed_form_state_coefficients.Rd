@@ -7,7 +7,9 @@
 closed_form_state_coefficients(
   cds,
   term = "cell_group",
-  abs_expr_thresh = 0.001
+  abs_expr_thresh = 0.001,
+  batch_col = NULL,
+  control_level = "Control"
 )
 }
 \arguments{
@@ -16,6 +18,11 @@ closed_form_state_coefficients(
 \item{term}{grouping column (the model's only factor).}
 
 \item{abs_expr_thresh}{as in \code{collect_coefficients_for_shrinkage()}.}
+
+\item{batch_col}{optional colData column holding each pseudobulk's collection batch. \code{NULL} (default):
+no batch term.}
+
+\item{control_level}{the control level of \code{term} (the pipeline relabels every control id to "Control").}
 }
 \value{
 the same structure as \code{collect_coefficients_for_shrinkage()}.
@@ -31,6 +38,11 @@ disp_fit(g)        = the same GAM of log dispersion on log mean_expr
 std error(g, c)    = sqrt(disp_fit(g) / sum of counts in c)
 A group with no counts for a gene (where speedglm diverges to an arbitrarily low coefficient with
 a huge standard error) gets \code{log(abs_expr_thresh) - 20} and an infinite standard error; both put it
-on contrast_helper's high-CV branch, as the fitted values do.
+on contrast_helper's high-CV branch, as the fitted values do. When several states are combined
+(a state's parents), such a group adds nothing to the total or its standard error (see
+\code{combine_log_states()}), as the fitted values' negligible weight does.
+}
+\details{
+With \code{batch_col} the model gains a fixed collection-batch term; see \code{closed_form_batch_coefficients()}.
 }
 \keyword{internal}

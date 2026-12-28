@@ -14,12 +14,24 @@ build_empirical_null(
   n_cell_types = 80L,
   min_cells_per_type = 100L,
   gene_subsample = NULL,
+  n_reps = 1L,
+  gates = .EFDR_DEFAULT_GATES,
+  min_replicate_embryos = .EFDR_MIN_REP_EMB,
   nperm = 10000L,
   cores = 1L,
   seed = 42L,
   max_simultaneous_genes = 2000L,
   write_dir = tempfile("efdr_null_"),
-  verbose = TRUE
+  verbose = TRUE,
+  batch_col = NULL,
+  null_draws = c("random", "collection_matched"),
+  collection_col = batch_col,
+  collection_sets = NULL,
+  time_col = "timepoint",
+  n_draws = 70L,
+  statistic = c("unshrunken", "shrunken"),
+  thin_copies = 0L,
+  fit_splits = NULL
 )
 }
 \arguments{
@@ -30,17 +42,78 @@ build_empirical_null(
 \item{control_ids, perturbation_col}{control values and perturbation column.}
 
 \item{n_perturb_grid}{Sizes of the pseudo-perturbation (control samples
-relabelled). If NULL, chosen from the control count to give control-heavy
-log-ratios bracketing real perturbations.}
+relabelled). If NULL, 3, 5, 8, 12, 16, 24 and 42 embryos, as many as are at most half the
+control embryos (plus 4 and 6 when half the controls is 8 embryos or fewer): the sizes
+that fill the embryo knots the tail tables are matched on (see \code{\link[=train_efdr_model]{train_efdr_model()}}).
+The three sizes used before were \code{unique(pmax(3, round(c(0.03, 0.08, 0.40) * n_ctrl)))}.}
 
-\item{n_cell_types, min_cells_per_type}{Stratified cell-type panel controls.}
+\item{n_cell_types, min_cells_per_type}{Stratified cell-type panel controls. \code{n_cell_types = NULL} (or
+0) uses every cell type with at least \code{min_cells_per_type} cells.}
 
 \item{gene_subsample}{Optional cap on genes fit per cell type (expression-spanning).}
 
+\item{n_reps}{Random control splits drawn at each split size. Split \code{r} of size \code{N} is drawn with
+seed \code{seed + N + 1000 * (r - 1)}, so \code{n_reps = 1} reproduces the single-split null exactly and
+every further split adds new draws. More splits let the tail table see many divisions of the
+control embryos rather than one.}
+
+\item{gates, min_replicate_embryos}{The uncallability gates the real contrasts will be scored
+with (see \code{\link[=annotate_empirical_fdr_model]{annotate_empirical_fdr_model()}}). They decide which null genes are tests
+(\code{tested}); only tested zero-count null genes enter the zero-count null. The legacy
+\code{flat_cell_floor} gate is not applied to the null.}
+
 \item{nperm, cores, max_simultaneous_genes, seed, write_dir, verbose}{Pass-through / control.}
+
+\item{batch_col}{Optional colData column holding each embryo's collection batch. When given, every
+control split is fitted with the batch term (see \code{compare_genes_within_state_graph()}), as the real
+contrasts are. \code{NULL} (default): no batch term.}
+
+\item{null_draws}{How the fake knockouts are drawn. "random" (default): \code{n_reps} random draws of each
+size in \code{n_perturb_grid} from all control embryos. "collection_matched": \code{n_draws} draws, each copying
+the collection set of a real knockout chosen at random from \code{collection_sets}, and taking half the
+control embryos of each of those collections, balanced by \code{time_col} (a collection-timepoint with one
+control embryo gives it with probability one half). Needs \code{collection_col} and \code{collection_sets}.
+Draw \code{i} (counting draws that came out empty and were redrawn) uses seed \code{seed + 5000 + i}.}
+
+\item{collection_col}{For "collection_matched": colData column naming each embryo's collection
+(default \code{batch_col}). Separate from \code{batch_col} so the draws can be matched without a batch term in
+the fit.}
+
+\item{collection_sets}{For "collection_matched": a list with one element per real knockout, each the
+collection batches holding that knockout's embryos.}
+
+\item{time_col}{For "collection_matched": colData column the half-draws are balanced on (\code{NULL}: not
+balanced).}
+
+\item{n_draws}{For "collection_matched": number of fake knockouts.}
+
+\item{statistic}{The DEG statistic z the null is built on, and so the one every contrast scored against
+it uses (recorded as the attribute \code{statistic}, carried by \code{\link[=train_efdr_model]{train_efdr_model()}} into the model).
+"unshrunken" (default): the unshrunken effect over its standard error, \code{raw_lfc / raw_lfc_se} (with a
+collection batch term, the embryo-based standard error; see \code{closed_form_batch_coefficients()}).
+"shrunken": ashr's posterior mean over its posterior SD, the statistic before 0.3.0.}
+
+\item{thin_copies}{Thinned copies of each fake knockout, fitted besides the fake knockout as drawn (see
+\code{.EFDR_THIN_LEVELS}): in each, every fake-knockout embryo keeps each of its cells of each cell type with
+a probability set by the copy's thinning level and shape, the 8 combinations rotating over the draws.
+Copy \code{c} of split \code{s} (c = 2 for the first thinned copy) thins with seed \code{seed + 1000 * s + c}. Each
+null gene then carries its cell type's depth in its copy (see \code{\link[=efdr_depth]{efdr_depth()}}), and the null is trained
+with \code{\link[=train_efdr_model_by_depth]{train_efdr_model_by_depth()}}. Needs \code{collection_col}. 0 (default): no thinned copies, the null as
+before.}
+
+\item{fit_splits}{Which splits (fake knockouts) to fit, by index, so one null can be built in pieces run
+side by side. The splits, the genes and the cell types are chosen exactly as for the whole null, and every
+split is seeded by its own index, so a split's rows are the same whether it is fitted alone or with the
+rest; the rows of all the pieces, in split order, are the whole null. \code{NULL} (default): every split.}
 }
 \value{
-A tibble with columns cell_group, log_mean_expression, z, log_ratio.
+A tibble with one row per null gene test: cell_group, log_mean_expression, z,
+zero_count_z (the likelihood-ratio z of a gene with no counts in one group, else NA),
+tested, n_pert_pb, n_pert_cells, n_ctrl_cells, log_ratio, split_rep. With "collection_matched", the
+attribute \code{null_draws} records each draw (split_rep, the knockout set copied, its collections, the
+embryos drawn, the seed). With \code{thin_copies}, also \code{depth} (the cell type's depth in this copy),
+\code{thin_copy} (1 = as drawn), \code{thin_level} (1 = as drawn) and \code{thin_shape} ("none" = as drawn), and the
+attribute \code{thin_copies}.
 }
 \description{
 Relabels control samples as a pseudo-perturbation at several split sizes, runs

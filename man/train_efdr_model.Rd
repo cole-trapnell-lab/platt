@@ -13,12 +13,17 @@ train_efdr_model(
   we = 0.75,
   wc = 0.4,
   min_n = 40L,
-  max_we = 2.5
+  max_we = 2.5,
+  by_embryos = TRUE,
+  tail_curve = TRUE
 )
 }
 \arguments{
 \item{null}{Output of \code{\link[=build_empirical_null]{build_empirical_null()}} (gene_short_name, cell_group,
-log_mean_expression, z, n_pert_cells).}
+log_mean_expression, z, n_pert_cells). When it has \code{tested}, every tail table is trained on the
+tested genes only (those no applied gate stops), and when it has \code{zero_count_z}, only on genes with
+counts in both groups: the genes a real contrast reads the tables for. Genes with no counts in one
+group are scored against the zero-count null instead (see Value).}
 
 \item{detection}{Unused (kept for back-compat with callers).}
 
@@ -30,9 +35,23 @@ log_mean_expression, z, n_pert_cells).}
 quantiles are estimated over; widened adaptively until \code{min_n} draws are in.}
 
 \item{min_n}{Minimum null draws required in a window before its quantiles are used.}
+
+\item{by_embryos}{Also train one table per embryo knot (\code{.EFDR_EMBRYO_KNOTS}), each on the null
+genes whose relabelled group has within \code{.EFDR_EMBRYO_BAND}-fold of that many embryos in the
+cell type (\code{n_pert_pb}); a knot with fewer than \code{.EFDR_MIN_KNOT_ROWS} such genes, or without both
+directions, gets none. A contrast reads the table of the nearest knot to the embryos in its
+thinner group (see \code{\link[=annotate_empirical_fdr_model]{annotate_empirical_fdr_model()}}). Needs \code{n_pert_pb} in \code{null}.}
+
+\item{tail_curve}{Continue each embryo-matched table below its 0.001 floor with a generalised Pareto
+tail (see \code{.EFDR_CURVE_TAU_U}); stored as \code{curve} on each knot's model.}
 }
 \value{
-An \code{efdr_model}: per-direction 2-D tail surfaces on (egrid x lcgrid).
+An \code{efdr_model}: per-direction 2-D tail surfaces on (egrid x lcgrid) pooled over every
+split (\code{surf}); \code{statistic}, the DEG statistic the null was built on (its \code{statistic} attribute; a null
+without one predates the choice and was built on the shrunken statistic); plus, when the null carries what they need, \code{by_embryos} (\code{knots} and one
+model per knot, each with its tail \code{curve}) and \code{zero_count_null} (the tested null genes with no
+counts in one group: \code{z} = their likelihood-ratio z, \code{thin_empty} = whether the empty group is the
+thinner one by cells, \code{n_pert_pb}).
 }
 \description{
 Models the null upper tail of |z| as a LOCAL-EMPIRICAL surface over \strong{expression

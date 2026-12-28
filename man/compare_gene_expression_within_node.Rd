@@ -25,6 +25,7 @@ compare_gene_expression_within_node(
   cores = 1,
   max_simultaneous_genes = NULL,
   fit_method = c("closed_form", "monocle"),
+  batch_col = NULL,
   cv_threshold = NULL,
   return_perf = FALSE,
   alpha = 0.05,
@@ -78,6 +79,9 @@ one call over all of the cell group's genes, so the dispersion trend is fitted o
 "monocle" fits each gene with \code{monocle3::fit_models()} in blocks of \code{max_simultaneous_genes}, with a
 trend per block. With a nuisance term (e.g. a time spline) there is no closed form and the monocle
 fit is used either way.}
+
+\item{batch_col}{Optional colData column of the pseudobulks holding each one's collection batch; see
+\code{compare_genes_within_state_graph()}. Needs one perturbation and the closed-form fit.}
 
 \item{return_perf}{Logical. Whether to return performance diagnostics alongside results.}
 }

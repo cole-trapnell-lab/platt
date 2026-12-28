@@ -30,13 +30,22 @@ test_that("knockout closed-form fit matches the monocle fit", {
   cf <- run_knockout_fit(pb, fit_method = "closed_form")
   expect_equal(cf$id, ref$id)
   expect_equal(cf$perturb_to_ctrl_raw_lfc, ref$perturb_to_ctrl_raw_lfc, tolerance = 1e-6)
-  # standard errors differ only through the dispersion trend (speedglm stops at acc = 0.001)
-  expect_equal(cf$perturb_to_ctrl_raw_lfc_se, ref$perturb_to_ctrl_raw_lfc_se, tolerance = 1e-2)
+  # a gene with no counts in one perturbation (by design g11-g20, plus any empty by chance)
+  Y <- SingleCellExperiment::counts(pb)
+  pert <- SummarizedExperiment::colData(pb)$perturbation
+  empty_ids <- rownames(Y)[Matrix::rowSums(Y[, pert == "KO", drop = FALSE]) == 0 |
+                           Matrix::rowSums(Y[, pert == "Control", drop = FALSE]) == 0]
+  empty <- cf$id %in% empty_ids
+  expect_true(all(paste0("g", 11:20) %in% empty_ids))
+  # where both perturbations have counts, standard errors differ only through the dispersion trend
+  # (speedglm stops at acc = 0.001)
+  expect_equal(cf$perturb_to_ctrl_raw_lfc_se[!empty], ref$perturb_to_ctrl_raw_lfc_se[!empty], tolerance = 1e-2)
   expect_equal(cf$log_mean_expression, ref$log_mean_expression, tolerance = 1e-6)
-  # genes with no counts in one arm take the same thresholded branch in contrast_helper
-  zero_arm <- cf$id %in% paste0("g", 11:20)
-  expect_true(all(is.finite(cf$perturb_to_ctrl_raw_lfc_se[zero_arm])))
-  expect_equal(sign(cf$perturb_to_ctrl_raw_lfc[zero_arm]), sign(ref$perturb_to_ctrl_raw_lfc[zero_arm]))
+  # an empty perturbation: the closed form's standard error there is infinite and is scored as half a count;
+  # the monocle fit's is finite but huge, so its quadrature sum leaves the gene far less certain
+  expect_true(all(is.finite(cf$perturb_to_ctrl_raw_lfc_se[empty])))
+  expect_true(all(ref$perturb_to_ctrl_raw_lfc_se[empty] > 10 * cf$perturb_to_ctrl_raw_lfc_se[empty]))
+  expect_equal(sign(cf$perturb_to_ctrl_raw_lfc[empty]), sign(ref$perturb_to_ctrl_raw_lfc[empty]))
 })
 
 test_that("closed form ignores max_simultaneous_genes and fits the trend once", {

@@ -1,3 +1,110 @@
+# platt 0.3.0
+
+Changes to the knockout-vs-control DEG test (`compare_genes_within_state_graph()`,
+`compare_gene_expression_within_node()`) and its empirical null. Shrunken fold
+changes stay ashr's.
+
+## Changes that alter results with default arguments
+
+* Half-count standard error: a group with no counts for a gene is scored as
+  half a count, `sqrt(disp / 0.5)`, added in quadrature to the other group's.
+  The cell-state-graph contrasts keep the smaller-SE rule.
+* Genes with no counts in exactly one group are scored from the count
+  likelihood (`zero_count_scores()`). New columns `zero_count_z`,
+  `zero_count_expected_umis`.
+* `empirical_p` is the empirical null's tail p and `empirical_fdr` is BH of it
+  within the cell type, over the tested genes only (gated genes get 1)
+  (`annotate_empirical_fdr_model(fdr_rule = "tail")`). A gene with no defined
+  statistic (non-finite z, or standard error not positive) or no tail p is not
+  callable; new column `statistic_undefined`. `fdr_rule = "both"` keeps the
+  previous rule, `max(s-value of lfsr, BH of the tail p)`.
+* The statistic the empirical null prices is the unshrunken effect over its
+  standard error, `raw_lfc / raw_lfc_se`, not ashr's shrunken effect over its
+  posterior SD (`build_empirical_null(statistic = "unshrunken")`). The null
+  records it (attribute `statistic`), `train_efdr_model()` carries it into the
+  model (`model$statistic`), and `annotate_empirical_fdr_model()` uses the
+  model's and stops if asked for another; a model without one was built on the
+  shrunken statistic. `statistic = "shrunken"` keeps the previous one. ashr
+  still supplies the shrunken fold changes and `lfsr`.
+* `build_empirical_null()`: `n_reps` splits per size, `n_cell_types = 0` for
+  every cell type, default split sizes 3–42 embryos. `train_efdr_model()` fits
+  tail tables matched on embryos and a null for zero-count genes, which
+  `annotate_empirical_fdr_model()` reads. The tail tables are trained on tested
+  genes with counts in both groups (genes with no counts in one group are
+  priced by the zero-count null), and each embryo-matched table is continued
+  below its 0.001 floor by a generalised Pareto tail (`tail_curve = TRUE`).
+* `contrast_helper()` centres a knockout contrast on the median effect of the
+  genes with UMIs in both groups, within the same window. Before, genes with no
+  UMIs in one group, which sit at that group's floor value, could set the
+  median and shift every effect in the cell type. Contrasts given no UMIs (the
+  cell-state-graph contrasts) centre as before.
+* New default gate `controls_lack_expression`: a whole cell type test is
+  stopped when a larger share of its tested genes have counts in the knockout
+  and none in the controls than in any test of the null (any fake knockout,
+  cell type, thinned copy, number of cells or embryos). `train_efdr_model()`
+  and `train_efdr_model_by_depth()` record that maximum as
+  `model$controls_empty_max`; a model trained before it was recorded never
+  fires the gate. New `efdr_stats` count `n_gate_controls_lack_expression`.
+
+## New options (off unless asked for)
+
+* `batch_col` (`compare_genes_within_state_graph()`,
+  `compare_gene_expression_within_node()`, `build_empirical_null()`): fit
+  `~ 0 + perturbation + <batch>` in closed form
+  (`closed_form_batch_coefficients()`). The effect is estimated within the
+  collection batches holding both the perturbation and its controls; the
+  zero-count likelihood reads only those batches' UMIs. The table gains
+  `n_shared_batches`, `umi_pert_shared` and `umi_ctrl_shared`, and
+  `n_pert_pb_shared` / `n_ctrl_pb_shared` (each group's embryos with cells of
+  the type in the shared batches). Its standard error is embryo-based
+  (`embryo_se = TRUE`): the leverage-corrected (HC3) sandwich variance of the
+  effect over the embryo pseudobulks in the shared batches, as a ratio to the
+  quasi-Poisson variance, moderated across the cell type's genes with
+  `limma::fitFDist()` (`.embryo_se_ratio()`). A gene where that ratio is
+  undefined (no counts in one shared batch, or a pseudobulk at leverage above
+  0.99) takes the quasi-Poisson variance scaled by `max(1, s0)`, s0 the
+  moderation's prior scale. `limma` is a new import.
+* Gate `no_shared_batch_umis`, in `.EFDR_DEFAULT_GATES`: with a batch term, a
+  gene with no UMIs in the shared batches (or every gene of a cell type with
+  none) is untested. Never fires on a table from a fit without a batch term.
+* `build_empirical_null(null_draws = "collection_matched", collection_sets = )`:
+  each fake knockout copies the collection set of a real knockout chosen at
+  random and takes half the control embryos of each of those collections,
+  balanced by timepoint. The draws are returned as the `null_draws` attribute.
+* Thinned null (`build_empirical_null(thin_copies = )`,
+  `train_efdr_model_by_depth()`, `annotate_empirical_fdr_model(depth = )`):
+  each fake knockout is also fitted in `thin_copies` copies in which its
+  embryos keep 1/2, 1/4, 1/8 or 1/16 of their cells of each cell type, evenly
+  or unevenly across embryos (Beta-distributed shares). Each null gene carries
+  its cell type's depth in its copy: cells per knockout embryo over cells per
+  control embryo in the knockout's collections (`efdr_depth()`). One set of
+  tail tables is trained per depth bin (`efdr_depth_bin()`); a bin with fewer
+  than 20,000 tested null genes reads the next bin toward full depth. The
+  zero-count null comes from the copies as drawn. A knockout's cell types are
+  each priced with their own bin's tables; BH stays within cell type. The DEG
+  table gains `efdr_depth` and `efdr_depth_bin`. `train_efdr_model()` refuses a
+  null with thinned copies. `thin_copies = 0` (default) builds the null as
+  before.
+* `build_empirical_null(fit_splits = )` fits only the given splits (fake
+  knockouts), so a null can be built in pieces run side by side. Every split
+  is seeded by its own index, so the pieces' rows, in split order, are the
+  whole null. `NULL` (default): every split.
+* `empirical_null_subset()` returns the part of a cds a null is fitted on: the
+  control cells, the null's genes (`gene_subsample`) in the order the null
+  takes them, and each BPCells assay copied into memory; reduced dimensions are
+  dropped. Given to `build_empirical_null()` in place of the cds, with the same
+  arguments, it gives the same null. Saved once (`saveRDS()`), it spares each
+  piece of a null built in pieces from loading the full count matrix, and each
+  fit from rereading it.
+
+## Same results, lower memory
+
+* The per-arm counts behind the count gates (`.efdr_arm_counts()`) are summed
+  over blocks of whole embryos (`block_cells`, default 50,000 cells) instead of
+  over every cell at once. The table is identical; the peak is about half
+  (GENE5 pax2a contrast 7.6 GB instead of 14.9 GB; GAP16 8.2 GB instead of
+  13.5 GB).
+
 # platt 0.2.0
 
 First versioned release since `0.1.0`. Before this, every build from that
