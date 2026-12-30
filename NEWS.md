@@ -1,3 +1,16 @@
+# platt 0.3.2
+
+* New `deg_batch_groups()`: the collection-batch label to fit each embryo of a
+  knockout-vs-control contrast with. Knockout embryos in a batch with no
+  controls add nothing to the batch-term fit's effect; it puts them in a
+  group of their own with control embryos of the same timepoint from other
+  batches. All other embryos keep their batch. With fewer than two such
+  controls to use, they stay out. It also returns what it did, for a warning.
+  `compare_genes_within_state_graph()` is unchanged: give it a column of these
+  labels as `batch_col`. Differences between the batches are then called as
+  effects of the knockout, so McClintock uses the labels only when asked and
+  otherwise the function only to warn.
+
 # platt 0.3.1
 
 Experimental within-cell-type DEG tests. Nothing in the default DEG path calls
