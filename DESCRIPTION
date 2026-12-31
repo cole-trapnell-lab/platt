@@ -1,6 +1,6 @@
 Package: platt
 Title: Lineage graph construction from time series and perturbation data
-Version: 0.3.2
+Version: 0.4.0
 Authors@R: c(
     person(given = "Madeleine",
            family = "Duran",
@@ -22,9 +22,12 @@ Depends:
     hooke
 Imports:
     ashr (>= 2.2-63),
+    codetools,
     data.table,
     dplyr,
     fgsea,
+    graphics,
+    grDevices,
     limma,
     magrittr,
     Matrix,
@@ -32,12 +35,15 @@ Imports:
     scam,
     speedglm,
     splines,
+    stats,
+    tools,
     utils,
     withr
 Remotes:
     cole-trapnell-lab/speedglm,
     bioc::fgsea,
-    bioc::limma
+    bioc::limma,
+    bioc::edgeR
 Suggests: 
     testthat (>= 3.0.0),
     Matrix,
