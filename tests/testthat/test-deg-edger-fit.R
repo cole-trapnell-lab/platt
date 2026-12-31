@@ -38,6 +38,26 @@ test_that("with both dispersions off, the test is exactly edgeR", {
   expect_match(fit$diagnostics$absent_parts[["cell_variance"]], "no cell part")
 })
 
+test_that("original edgeR works without collections, and with a collection of controls only", {
+  genes <- rownames(data$counts)
+  direct <- function(inputs, design) {
+    counts <- edgeR::DGEList(inputs$embryo_counts, lib.size = inputs$embryos$total_umis)
+    edgeR::glmQLFTest(edgeR::glmQLFit(counts, design, robust = TRUE, legacy = FALSE), coef = ncol(design))$table$PValue
+  }
+  inputs <- edger_prepare_inputs(data$counts, data$metadata)
+  group <- as.numeric(inputs$embryos$is_knockout)
+  fit <- fit_edger(data$counts, data$metadata, original_edger(collection_effect = FALSE), genes)
+  expect_equal(fit$results$p_value, direct(inputs, model.matrix(~ group)), tolerance = 1e-12)
+
+  metadata <- data$metadata
+  controls <- unique(metadata$embryo[metadata$group == "control"])
+  metadata$collection[metadata$embryo %in% controls[1:2]] <- "controls only"
+  inputs <- edger_prepare_inputs(data$counts, metadata)
+  group <- as.numeric(inputs$embryos$is_knockout)
+  fit <- fit_edger(data$counts, metadata, original_edger(), genes)
+  expect_equal(fit$results$p_value, direct(inputs, model.matrix(~ factor(inputs$embryos$collection) + group)), tolerance = 1e-12)
+})
+
 test_that("supplied genes without UMIs count as tests", {
   counts <- data$counts
   counts[250, ] <- 0
