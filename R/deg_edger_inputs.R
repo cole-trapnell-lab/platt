@@ -148,7 +148,8 @@ edger_summarize_embryos <- function(metadata) {
 #' Cells of one embryo share the embryo's deviation (B_g) and add their own (C_g). In the total of
 #' many cells the cells' own deviations average out, to the share f_i = sum s_ij^2 / S_i^2.
 #'
-#' Approximation: the small product B_g C_g f_i is left out.
+#' There is no interaction term B_g C_g f_i. It would arise if cells differ more in embryos with
+#' higher expression. Planted tests gave almost the same discoveries with it.
 #'
 #' @param embryo_dispersion,cell_dispersion B and C, each one value or one per gene. A single value
 #'   holds for all genes. Any other mixture of lengths stops.
