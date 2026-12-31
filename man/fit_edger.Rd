@@ -7,7 +7,6 @@
 fit_edger(
   counts,
   metadata,
-  method = "edger_improved",
   settings = edger_settings(),
   supplied_genes = NULL,
   identifiers = list()
@@ -19,9 +18,7 @@ fit_edger(
 \item{metadata}{Data frame, one row per cell in the order of \code{counts}: \code{cell}, \code{embryo}, \code{group}
 ("knockout" or "control"), \code{collection}, \code{total_umis} (the cell's UMIs over all genes).}
 
-\item{method}{"edger" (original edgeR) or "edger_improved".}
-
-\item{settings}{From edger_settings(); replaces parts of the method's preset.}
+\item{settings}{From edger_settings(), which switches the parts of the method on and off.}
 
 \item{supplied_genes}{Gene ids, needed if the settings use a supplied gene list.}
 
@@ -56,7 +53,7 @@ One call is one cell type in one comparison. The function needs only a count mat
 of cells; it knows nothing about pipelines, single-cell objects or files.
 }
 \details{
-\if{html}{\out{<div class="sourceCode">}}\preformatted{How a gene flows through `method = "edger_improved"` (Methods step numbers in brackets):
+\if{html}{\out{<div class="sourceCode">}}\preformatted{How a gene flows through the default settings (Methods step numbers in brackets):
   [1] its UMIs are added up per embryo                              deg_edger_inputs.R
   [2] C_g, variability between cells, from its single-cell counts    deg_edger_cell_variance.R
   [3] B_g, variability between embryos, from its embryo totals       deg_edger_embryo_variance.R
@@ -64,6 +61,6 @@ of cells; it knows nothing about pipelines, single-cell objects or files.
   [4] fold change, likelihood ratio, degrees of freedom, p-value     deg_edger_test.R
   [5] is there enough information to test it?                        deg_edger_gene_filter.R
       Benjamini-Hochberg over the tested genes                       this file
-`method = "edger"` replaces 2 to 4 by edgeR's own test                deg_edger_quasi_likelihood.R
+original edgeR replaces 2 to 4 by its own test                       deg_edger_quasi_likelihood.R
 }\if{html}{\out{</div>}}
 }

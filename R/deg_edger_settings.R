@@ -1,8 +1,9 @@
-# Settings, presets, numerical constants and the version check.
+# Settings, numerical constants and the version check.
 #
-# A setting is named after the component it controls, so that each component can be switched on or
-# off by itself: which variability is modelled, which genes are tested, whether collections have
-# their own level, and which genes the priors are learned from.
+# There is one method, edgeR on embryo totals. Each setting is named after the component it controls
+# and can be switched by itself: which variability is modelled, which genes are tested, whether
+# collections have their own level, and what the knockout effect may depend on.
+# To add a component or a new choice, see "Extending" in dev/DEG_EDGER.md.
 
 
 # Package versions the module was benchmarked with (Bioconductor 3.20). edgeR 4.2.2 gives different
@@ -13,56 +14,61 @@ EDGER_PINNED_VERSIONS <- c(edgeR = "4.4.2", limma = "3.62.2")
 # What each setting may be.
 EDGER_SETTING_CHOICES <- list(
 
-  # quasi_likelihood: original edgeR, one dispersion per cell type and a moderated quasi-dispersion.
-  # embryo:           B_g, variability between embryos, learned across genes. No cell part.
-  # cell_embryo:      B_g and C_g, variability between embryos and between cells.
-  variance_model = c("quasi_likelihood", "embryo", "cell_embryo"),
+  # Is variability between embryos (B_g) and between cells (C_g) estimated for each gene?
+  # Both FALSE: original edgeR, one dispersion per cell type and a moderated quasi-dispersion.
+  embryo_dispersion = c(TRUE, FALSE),
+  cell_dispersion = c(TRUE, FALSE),
 
-  # supplied:               the caller names the genes (for example the genes that pass a pipeline's gates).
   # detectable_fold_change: genes for which a given fold change could be detected.
+  # supplied:               the caller names the genes (for example the genes that pass a pipeline's gates).
   # none:                   every gene with UMIs.
-  gene_filter = c("supplied", "detectable_fold_change", "none"),
+  gene_filter = c("detectable_fold_change", "supplied", "none"),
 
   # TRUE: each collection has its own expression level, so embryos are compared within collections.
   collection_effect = c(TRUE, FALSE),
+
+  # What the knockout effect may depend on.
+  # shared: one effect for all collections and ages.
+  knockout_effect = "shared",
 
   # Genes from which the priors (curve and spread) are learned.
   priors_learned_from = c("all_genes", "supplied_genes")
 )
 
 
-# The two main methods.
-EDGER_PRESETS <- list(
-  edger = list(
-    variance_model = "quasi_likelihood",
-    gene_filter = "supplied",
-    collection_effect = TRUE,
-    priors_learned_from = "supplied_genes"
-  ),
-  edger_improved = list(
-    variance_model = "cell_embryo",
-    gene_filter = "detectable_fold_change",
-    collection_effect = TRUE,
-    priors_learned_from = "all_genes"
-  )
-)
-
-
 # Combinations that were scored in the planted benchmark on all three datasets. Any other
 # combination runs, but its fit is marked validated = FALSE.
 EDGER_VALIDATED_COMBINATIONS <- list(
-  "edgeR" = EDGER_PRESETS$edger,
-  "Improved edgeR" = EDGER_PRESETS$edger_improved,
-  "supplied genes, embryo variance" = list(
-    variance_model = "embryo",
+  "default" = list(
+    embryo_dispersion = TRUE,
+    cell_dispersion = TRUE,
+    gene_filter = "detectable_fold_change",
+    collection_effect = TRUE,
+    knockout_effect = "shared",
+    priors_learned_from = "all_genes"
+  ),
+  "original edgeR, supplied genes" = list(
+    embryo_dispersion = FALSE,
+    cell_dispersion = FALSE,
     gene_filter = "supplied",
     collection_effect = TRUE,
+    knockout_effect = "shared",
     priors_learned_from = "supplied_genes"
   ),
-  "supplied genes, embryo and cell variance" = list(
-    variance_model = "cell_embryo",
+  "embryo variability, supplied genes" = list(
+    embryo_dispersion = TRUE,
+    cell_dispersion = FALSE,
     gene_filter = "supplied",
     collection_effect = TRUE,
+    knockout_effect = "shared",
+    priors_learned_from = "supplied_genes"
+  ),
+  "embryo and cell variability, supplied genes" = list(
+    embryo_dispersion = TRUE,
+    cell_dispersion = TRUE,
+    gene_filter = "supplied",
+    collection_effect = TRUE,
+    knockout_effect = "shared",
     priors_learned_from = "supplied_genes"
   )
 )
@@ -176,76 +182,88 @@ EDGER_CONSTANTS <- list(
 EDGER_SMALLEST_PROBABILITY <- 1e-300
 
 
-#' Settings that differ from the chosen method's preset
+#' Settings of fit_edger()
 #'
-#' Every argument left at NULL is taken from the preset of `method` in fit_edger().
+#' The defaults are the benchmarked method. Switch single components to see what each one does:
 #'
-#' @param variance_model "quasi_likelihood", "embryo" or "cell_embryo".
-#' @param gene_filter "supplied", "detectable_fold_change" or "none".
-#' @param collection_effect TRUE or FALSE.
-#' @param priors_learned_from "all_genes" or "supplied_genes".
-#' @param detectable_fold_change Fold change of the gene filter (preset: 4).
-#' @param detectable_standard_errors Standard errors of the gene filter (preset: 3.29).
+#' ```
+#' edger_settings()                                                      # the default
+#' edger_settings(cell_dispersion = FALSE)                              # embryo variability only
+#' edger_settings(embryo_dispersion = FALSE, cell_dispersion = FALSE)  # original edgeR
+#' ```
+#'
+#' @param embryo_dispersion TRUE to estimate each gene's variability between embryos.
+#' @param cell_dispersion TRUE to estimate each gene's variability between cells. Needs
+#'   `embryo_dispersion`: cells alone would hide the differences between embryos.
+#' @param gene_filter Which genes are tested: "detectable_fold_change" (a given fold change could be
+#'   detected), "supplied" (the genes given to fit_edger()) or "none". NULL: "detectable_fold_change",
+#'   or "supplied" with original edgeR, which cannot predict what is detectable.
+#' @param collection_effect TRUE to compare embryos within collections. FALSE only with original edgeR.
+#' @param knockout_effect "shared": one effect for all collections and ages. The only choice so far.
+#' @param priors_learned_from "all_genes" or "supplied_genes". NULL: the supplied genes if they are the
+#'   ones tested, otherwise all genes.
+#' @param detectable_fold_change Fold change of the gene filter.
+#' @param detectable_standard_errors Standard errors of the gene filter.
 #' @param keep_likelihoods TRUE to store each gene's likelihood of B and C over the grid in the fit.
 #'   Needed only to redraw the evidence behind the learned curves. Makes the fit much larger.
-#' @return An object of class "edger_settings", to be passed to fit_edger(). It holds only what was given.
+#' @return An object of class "edger_settings", to be passed to fit_edger().
 #' @export
-edger_settings <- function(variance_model = NULL, gene_filter = NULL, collection_effect = NULL,
-                           priors_learned_from = NULL, detectable_fold_change = NULL,
-                           detectable_standard_errors = NULL, keep_likelihoods = FALSE) {
-  overrides <- list(
-    variance_model = variance_model,
+edger_settings <- function(embryo_dispersion = TRUE, cell_dispersion = TRUE, gene_filter = NULL,
+                           collection_effect = TRUE, knockout_effect = "shared", priors_learned_from = NULL,
+                           detectable_fold_change = 4, detectable_standard_errors = 3.29,
+                           keep_likelihoods = FALSE) {
+  if (is.null(gene_filter)) {
+    gene_filter <- if (isFALSE(embryo_dispersion)) "supplied" else "detectable_fold_change"
+  }
+  if (is.null(priors_learned_from)) {
+    priors_learned_from <- if (identical(gene_filter, "supplied")) "supplied_genes" else "all_genes"
+  }
+  settings <- list(
+    embryo_dispersion = embryo_dispersion,
+    cell_dispersion = cell_dispersion,
     gene_filter = gene_filter,
     collection_effect = collection_effect,
+    knockout_effect = knockout_effect,
     priors_learned_from = priors_learned_from,
     detectable_fold_change = detectable_fold_change,
     detectable_standard_errors = detectable_standard_errors,
     keep_likelihoods = keep_likelihoods
   )
-  structure(overrides[!vapply(overrides, is.null, logical(1))], class = "edger_settings")
+  edger_check_components(settings)
+  edger_check_number(detectable_fold_change, "detectable_fold_change", larger_than = 1)
+  edger_check_number(detectable_standard_errors, "detectable_standard_errors", larger_than = 0)
+  if (!isTRUE(keep_likelihoods) && !isFALSE(keep_likelihoods)) {
+    stop("keep_likelihoods must be TRUE or FALSE.", call. = FALSE)
+  }
+  structure(settings, class = "edger_settings")
 }
 
 
-#' All settings of a run: the method's preset, the overrides and the constants, checked
+#' All settings of a run, with the constants
 #'
-#' @return A list: `method`, the four components, `keep_likelihoods`, `validated`, `validated_as`
-#'   (name of the benchmarked combination, or NA) and `constants`.
+#' @return A list: the components, `variance_model` (the name the code uses for the two kinds of
+#'   variability together), `keep_likelihoods`, `validated`, `validated_as` (name of the benchmarked
+#'   combination, or NA) and `constants`.
 #' @noRd
-edger_resolve_settings <- function(method, overrides) {
-  if (!is.character(method) || length(method) != 1 || !(method %in% names(EDGER_PRESETS))) {
-    stop("method must be one of: ", paste(names(EDGER_PRESETS), collapse = ", "), ".", call. = FALSE)
-  }
-  if (!inherits(overrides, "edger_settings")) {
+edger_resolve_settings <- function(settings) {
+  if (!inherits(settings, "edger_settings")) {
     stop("settings must come from edger_settings().", call. = FALSE)
   }
-  components <- EDGER_PRESETS[[method]]
-  for (name in intersect(names(components), names(overrides))) {
-    components[[name]] <- overrides[[name]]
-  }
+  components <- unclass(settings)[names(EDGER_SETTING_CHOICES)]
   edger_check_components(components)
 
   constants <- EDGER_CONSTANTS
-  for (name in c("detectable_fold_change", "detectable_standard_errors")) {
-    if (!is.null(overrides[[name]])) {
-      constants[[name]] <- overrides[[name]]
-    }
-  }
-  edger_check_number(constants$detectable_fold_change, "detectable_fold_change", larger_than = 1)
-  edger_check_number(constants$detectable_standard_errors, "detectable_standard_errors", larger_than = 0)
   # 4L and 4 are the same setting.
-  constants$detectable_fold_change <- as.double(constants$detectable_fold_change)
-  constants$detectable_standard_errors <- as.double(constants$detectable_standard_errors)
-  if (!isTRUE(overrides$keep_likelihoods) && !isFALSE(overrides$keep_likelihoods)) {
-    stop("keep_likelihoods must be TRUE or FALSE.", call. = FALSE)
-  }
+  constants$detectable_fold_change <- as.double(settings$detectable_fold_change)
+  constants$detectable_standard_errors <- as.double(settings$detectable_standard_errors)
 
   is_same <- vapply(EDGER_VALIDATED_COMBINATIONS, identical, logical(1), components)
   validated <- any(is_same) && identical(constants, EDGER_CONSTANTS)
   c(
-    list(method = method),
     components,
     list(
-      keep_likelihoods = overrides$keep_likelihoods,
+      variance_model = edger_variance_model(components),
+      keep_likelihoods = settings$keep_likelihoods,
       validated = validated,
       validated_as = if (validated) names(which(is_same)) else NA_character_,
       constants = constants
@@ -265,23 +283,40 @@ edger_check_components <- function(components) {
            paste(format(value), collapse = ", "), " (", typeof(value), ").", call. = FALSE)
     }
   }
-  uses_edger_test <- components$variance_model == "quasi_likelihood"
+  if (components$cell_dispersion && !components$embryo_dispersion) {
+    stop("cell_dispersion needs embryo_dispersion: cells alone would hide the differences between embryos. ",
+         "For original edgeR, set both to FALSE.", call. = FALSE)
+  }
+  uses_edger_test <- !components$embryo_dispersion
 
   if (uses_edger_test && components$gene_filter == "detectable_fold_change") {
     stop("gene_filter \"detectable_fold_change\" needs the variability between embryos and cells. ",
-         "It cannot be combined with variance_model \"quasi_likelihood\".", call. = FALSE)
+         "With original edgeR, use \"supplied\" or \"none\".", call. = FALSE)
   }
   if (uses_edger_test &&
       (components$gene_filter == "supplied") != (components$priors_learned_from == "supplied_genes")) {
-    stop("With variance_model \"quasi_likelihood\", edgeR learns its prior from exactly the genes it tests. ",
+    stop("Original edgeR learns its prior from exactly the genes it tests. ",
          "Use gene_filter \"supplied\" with priors_learned_from \"supplied_genes\", ",
          "or gene_filter \"none\" with \"all_genes\".", call. = FALSE)
   }
   if (!uses_edger_test && !components$collection_effect) {
-    stop("variance_model \"", components$variance_model, "\" is defined within collections. ",
-         "collection_effect must be TRUE.", call. = FALSE)
+    stop("The variability between embryos is defined within collections. collection_effect must be TRUE.",
+         call. = FALSE)
   }
   invisible(components)
+}
+
+
+#' The two kinds of variability as one name, on which the code branches
+#' @noRd
+edger_variance_model <- function(components) {
+  if (!components$embryo_dispersion) {
+    "quasi_likelihood"
+  } else if (!components$cell_dispersion) {
+    "embryo"
+  } else {
+    "cell_embryo"
+  }
 }
 
 

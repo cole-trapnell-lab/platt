@@ -2,37 +2,53 @@
 % Please edit documentation in R/deg_edger_settings.R
 \name{edger_settings}
 \alias{edger_settings}
-\title{Settings that differ from the chosen method's preset}
+\title{Settings of fit_edger()}
 \usage{
 edger_settings(
-  variance_model = NULL,
+  embryo_dispersion = TRUE,
+  cell_dispersion = TRUE,
   gene_filter = NULL,
-  collection_effect = NULL,
+  collection_effect = TRUE,
+  knockout_effect = "shared",
   priors_learned_from = NULL,
-  detectable_fold_change = NULL,
-  detectable_standard_errors = NULL,
+  detectable_fold_change = 4,
+  detectable_standard_errors = 3.29,
   keep_likelihoods = FALSE
 )
 }
 \arguments{
-\item{variance_model}{"quasi_likelihood", "embryo" or "cell_embryo".}
+\item{embryo_dispersion}{TRUE to estimate each gene's variability between embryos.}
 
-\item{gene_filter}{"supplied", "detectable_fold_change" or "none".}
+\item{cell_dispersion}{TRUE to estimate each gene's variability between cells. Needs
+\code{embryo_dispersion}: cells alone would hide the differences between embryos.}
 
-\item{collection_effect}{TRUE or FALSE.}
+\item{gene_filter}{Which genes are tested: "detectable_fold_change" (a given fold change could be
+detected), "supplied" (the genes given to fit_edger()) or "none". NULL: "detectable_fold_change",
+or "supplied" with original edgeR, which cannot predict what is detectable.}
 
-\item{priors_learned_from}{"all_genes" or "supplied_genes".}
+\item{collection_effect}{TRUE to compare embryos within collections. FALSE only with original edgeR.}
 
-\item{detectable_fold_change}{Fold change of the gene filter (preset: 4).}
+\item{knockout_effect}{"shared": one effect for all collections and ages. The only choice so far.}
 
-\item{detectable_standard_errors}{Standard errors of the gene filter (preset: 3.29).}
+\item{priors_learned_from}{"all_genes" or "supplied_genes". NULL: the supplied genes if they are the
+ones tested, otherwise all genes.}
+
+\item{detectable_fold_change}{Fold change of the gene filter.}
+
+\item{detectable_standard_errors}{Standard errors of the gene filter.}
 
 \item{keep_likelihoods}{TRUE to store each gene's likelihood of B and C over the grid in the fit.
 Needed only to redraw the evidence behind the learned curves. Makes the fit much larger.}
 }
 \value{
-An object of class "edger_settings", to be passed to fit_edger(). It holds only what was given.
+An object of class "edger_settings", to be passed to fit_edger().
 }
 \description{
-Every argument left at NULL is taken from the preset of \code{method} in fit_edger().
+The defaults are the benchmarked method. Switch single components to see what each one does:
+}
+\details{
+\if{html}{\out{<div class="sourceCode">}}\preformatted{edger_settings()                                                      # the default
+edger_settings(cell_dispersion = FALSE)                              # embryo variability only
+edger_settings(embryo_dispersion = FALSE, cell_dispersion = FALSE)  # original edgeR
+}\if{html}{\out{</div>}}
 }

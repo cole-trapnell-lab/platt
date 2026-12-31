@@ -57,8 +57,8 @@ test_that("the dispersion of a total accepts one value or one per gene, for B an
 })
 
 test_that("supplied genes are checked", {
-  original <- edger_resolve_settings("edger", edger_settings())
-  improved <- edger_resolve_settings("edger_improved", edger_settings())
+  original <- edger_resolve_settings(original_edger())
+  improved <- edger_resolve_settings(edger_settings())
   expect_error(edger_check_supplied_genes(NULL, "g1", original), "need supplied_genes")
   expect_error(edger_check_supplied_genes("g2", "g1", original), "not rows of counts")
   expect_error(edger_check_supplied_genes("g1", "g1", improved), "do not use it")

@@ -1,6 +1,6 @@
 # Where a fit came from: software versions, code and input.
 
-EDGER_MODULE_VERSION <- "1.0.0"
+EDGER_MODULE_VERSION <- "1.1.0"
 
 
 #' Everything needed to tell whether two fits came from the same code and the same input

@@ -7,7 +7,7 @@
 #' of cells; it knows nothing about pipelines, single-cell objects or files.
 #'
 #' ```
-#' How a gene flows through `method = "edger_improved"` (Methods step numbers in brackets):
+#' How a gene flows through the default settings (Methods step numbers in brackets):
 #'   [1] its UMIs are added up per embryo                              deg_edger_inputs.R
 #'   [2] C_g, variability between cells, from its single-cell counts    deg_edger_cell_variance.R
 #'   [3] B_g, variability between embryos, from its embryo totals       deg_edger_embryo_variance.R
@@ -15,14 +15,13 @@
 #'   [4] fold change, likelihood ratio, degrees of freedom, p-value     deg_edger_test.R
 #'   [5] is there enough information to test it?                        deg_edger_gene_filter.R
 #'       Benjamini-Hochberg over the tested genes                       this file
-#' `method = "edger"` replaces 2 to 4 by edgeR's own test                deg_edger_quasi_likelihood.R
+#' original edgeR replaces 2 to 4 by its own test                       deg_edger_quasi_likelihood.R
 #' ```
 #'
 #' @param counts Sparse matrix (dgCMatrix) of UMI counts, genes x cells, with gene and cell ids.
 #' @param metadata Data frame, one row per cell in the order of `counts`: `cell`, `embryo`, `group`
 #'   ("knockout" or "control"), `collection`, `total_umis` (the cell's UMIs over all genes).
-#' @param method "edger" (original edgeR) or "edger_improved".
-#' @param settings From edger_settings(); replaces parts of the method's preset.
+#' @param settings From edger_settings(), which switches the parts of the method on and off.
 #' @param supplied_genes Gene ids, needed if the settings use a supplied gene list.
 #' @param identifiers Named list that says what the data are (dataset, knockout, cell type, ...).
 #'   Stored in the fit and not used otherwise.
@@ -49,10 +48,10 @@
 #' returned: no gene is eligible and `not_tested_reason` says why. Wrong input or a failed estimation
 #' stops with an error.
 #' @export
-fit_edger <- function(counts, metadata, method = "edger_improved", settings = edger_settings(),
-                      supplied_genes = NULL, identifiers = list()) {
+fit_edger <- function(counts, metadata, settings = edger_settings(), supplied_genes = NULL,
+                      identifiers = list()) {
   edger_check_versions()
-  settings <- edger_resolve_settings(method, settings)
+  settings <- edger_resolve_settings(settings)
   inputs <- edger_prepare_inputs(counts, metadata)
   edger_check_supplied_genes(supplied_genes, rownames(counts), settings)
   collected_warnings <- character(0)
@@ -194,7 +193,7 @@ edger_infer_learned_variances <- function(inputs, settings, supplied_genes) {
 
   absent_parts <- character(0)
   if (is.null(cell)) {
-    absent_parts <- c(cell_variance = "variance_model \"embryo\" has no cell part (C = 0)")
+    absent_parts <- c(cell_variance = "cell_dispersion is FALSE (C = 0)")
   }
   list(
     statistics = statistics,
@@ -437,8 +436,10 @@ edger_describe_design <- function(embryos, test_embryos, settings) {
 print.edger_fit <- function(x, ...) {
   embryos <- x$design$embryos
   tested <- x$results$eligible
-  cat("edger_fit: method \"", x$settings$method, "\", variance model \"", x$settings$variance_model,
-      "\", gene filter \"", x$settings$gene_filter, "\"\n", sep = "")
+  on_off <- function(value) if (value) "on" else "off"
+  cat("edger_fit: embryo variability ", on_off(x$settings$embryo_dispersion),
+      ", cell variability ", on_off(x$settings$cell_dispersion),
+      ", gene filter \"", x$settings$gene_filter, "\"\n", sep = "")
   if (x$settings$validated) {
     cat("  benchmarked combination: ", x$settings$validated_as, "\n", sep = "")
   } else {

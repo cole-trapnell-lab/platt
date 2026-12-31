@@ -7,7 +7,7 @@
 # QR; if the perturbation column itself is aliased (no control embryo shares a batch with a perturbed one) or no
 # residual degrees of freedom remain, the cell type is not tested. edgeR's own methods are used unchanged.
 # As in the 2026-12-16 evaluation code (batchterm/run_unit.R). The edgeR calls themselves are in
-# edger_test_quasi_likelihood() (deg_edger_quasi_likelihood.R), which fit_edger(method = "edger") uses as well.
+# edger_test_quasi_likelihood() (deg_edger_quasi_likelihood.R), which fit_edger() uses as well when both kinds of variability are off.
 
 #' edgeR quasi-likelihood test, optionally with a collection batch term, for one cell type
 #'

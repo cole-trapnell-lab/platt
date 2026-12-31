@@ -1,5 +1,8 @@
 # Made-up data for all tests.
 
+# Original edgeR: neither kind of variability is estimated for each gene.
+original_edger <- function(...) edger_settings(embryo_dispersion = FALSE, cell_dispersion = FALSE, ...)
+
 simulate_cells <- function(n_genes = 200, cells_per_embryo = 25, seed = 1,
                            embryos = simulated_embryos(), cell_dispersion = 2, embryo_dispersion = 0.03,
                            changed_genes = integer(0), fold_change = 1) {

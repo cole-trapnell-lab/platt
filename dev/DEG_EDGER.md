@@ -1,4 +1,4 @@
-# edgeR for pseudobulked single-cell counts: original and improved
+# edgeR for pseudobulked single-cell counts
 
 One call tests one cell type in one comparison (knockout against control embryos).
 
@@ -7,8 +7,7 @@ library(platt)
 
 fit <- fit_edger(
   counts = counts,                     # sparse genes x cells UMI matrix, with gene and cell ids
-  metadata = metadata,                 # per cell: cell, embryo, group, collection, total_umis
-  method = "edger_improved"            # or "edger", which also needs supplied_genes
+  metadata = metadata                  # per cell: cell, embryo, group, collection, total_umis
 )
 fit$results                            # one row per gene
 summary(fit)                           # what was learned, why genes were not tested, checks
@@ -17,7 +16,15 @@ write_edger_fit(fit, "fit.rds")
 
 `total_umis` is the cell's UMI total over **all** genes. `group` is "knockout" or "control".
 
-## How a gene flows through `edger_improved`
+The parts of the method can be switched off one by one:
+
+```r
+fit_edger(counts, metadata, edger_settings(cell_dispersion = FALSE))        # embryo variability only
+fit_edger(counts, metadata, edger_settings(embryo_dispersion = FALSE, cell_dispersion = FALSE),
+          supplied_genes = genes)                                            # original edgeR
+```
+
+## How a gene flows through the default settings
 
 | Step | Quantity | File |
 |---|---|---|
@@ -66,27 +73,45 @@ Two points that are easy to misread:
 
 ## Settings
 
-`edger_settings()` replaces single components of a method's preset:
+The defaults are the benchmarked method.
 
-| Setting | Values |
-|---|---|
-| `variance_model` | `quasi_likelihood` (original edgeR), `embryo` (B only), `cell_embryo` (B and C) |
-| `gene_filter` | `supplied`, `detectable_fold_change`, `none` |
-| `collection_effect` | `TRUE`, `FALSE` (only with `quasi_likelihood`) |
-| `priors_learned_from` | `all_genes`, `supplied_genes` |
-| `detectable_fold_change`, `detectable_standard_errors` | 4 and 3.29 |
-| `keep_likelihoods` | `TRUE` stores what `plot_edger_dispersions()` needs for its left panels |
+| Setting | Default | Choices |
+|---|---|---|
+| `embryo_dispersion` | `TRUE` | Estimate B, the variability between embryos, for each gene |
+| `cell_dispersion` | `TRUE` | Estimate C, the variability between cells, for each gene. Needs `embryo_dispersion` |
+| `gene_filter` | `"detectable_fold_change"` | or `"supplied"` (you name the genes), `"none"` |
+| `collection_effect` | `TRUE` | Compare embryos within collections. `FALSE` only with original edgeR |
+| `knockout_effect` | `"shared"` | One effect for all collections and ages; the only choice so far |
+| `priors_learned_from` | `"all_genes"` | or `"supplied_genes"`, the default when genes are supplied |
+| `detectable_fold_change`, `detectable_standard_errors` | 4 and 3.29 | Any number above 1, above 0 |
+| `keep_likelihoods` | `FALSE` | `TRUE` stores what `plot_edger_dispersions()` needs for its left panels |
+
+With both kinds of variability off, this is original edgeR: one dispersion per cell type and a quasi-dispersion per gene.
+It does have variability between embryos, but only this one shared part. Its default gene filter is `"supplied"`.
 
 Four combinations were benchmarked, one component added at a time:
 
 ```r
-fit_edger(counts, metadata, "edger", supplied_genes = genes)
-fit_edger(counts, metadata, "edger", edger_settings(variance_model = "embryo"), genes)
-fit_edger(counts, metadata, "edger", edger_settings(variance_model = "cell_embryo"), genes)
-fit_edger(counts, metadata, "edger_improved")
+fit_edger(counts, metadata, edger_settings(embryo_dispersion = FALSE, cell_dispersion = FALSE), genes)
+fit_edger(counts, metadata, edger_settings(cell_dispersion = FALSE, gene_filter = "supplied"), genes)
+fit_edger(counts, metadata, edger_settings(gene_filter = "supplied"), genes)
+fit_edger(counts, metadata)
 ```
 
 Every other combination runs but has `fit$settings$validated = FALSE`. Impossible ones stop.
+
+## Extending
+
+A new component is a new setting, off by default, so that existing results do not change. For example, a knockout
+effect that differs between collections or changes with age is a new choice of `knockout_effect`:
+
+1. Name the choice in `EDGER_SETTING_CHOICES`, and stop on combinations that make no sense in `edger_check_components()`.
+2. Give the expected counts their new effect: `edger_fit_embryo_means()`. The variability between embryos (step 3) and
+   the test (step 4) both use it. **Both must change**: if B is still estimated around one shared effect, real
+   differences between collections count as embryo variability, and the test stays too cautious.
+3. Decide what is tested (is there any effect, does it differ) and adapt `edger_test_knockout_effect()`, which has one
+   degree of freedom for the effect today.
+4. Benchmark it, then add it to `EDGER_VALIDATED_COMBINATIONS`. Until then its fits say `validated = FALSE`.
 
 ## The fit
 

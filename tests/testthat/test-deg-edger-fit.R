@@ -22,9 +22,9 @@ test_that("planted changes are found and few others", {
   expect_equal(median(improved$results$log2_fold_change[1:20]), 2, tolerance = 0.2)
 })
 
-test_that("the edger preset is exactly edgeR", {
+test_that("with both dispersions off, the test is exactly edgeR", {
   supplied <- rownames(data$counts)[1:200]
-  fit <- fit_edger(data$counts, data$metadata, "edger", supplied_genes = supplied)
+  fit <- fit_edger(data$counts, data$metadata, original_edger(), supplied_genes = supplied)
   inputs <- edger_prepare_inputs(data$counts, data$metadata)
   group <- as.numeric(inputs$embryos$is_knockout)
   design <- model.matrix(~ factor(inputs$embryos$collection) + group)
@@ -42,14 +42,14 @@ test_that("supplied genes without UMIs count as tests", {
   counts <- data$counts
   counts[250, ] <- 0
   counts <- Matrix::drop0(counts)
-  fit <- fit_edger(counts, data$metadata, "edger", supplied_genes = rownames(counts))
+  fit <- fit_edger(counts, data$metadata, original_edger(), supplied_genes = rownames(counts))
   expect_equal(fit$results$not_tested_reason[250], "no UMIs")
   expect_equal(fit$results$adjusted_p_value[1:249], p.adjust(fit$results$p_value[1:249], "BH", n = 250))
 })
 
 test_that("the components can be switched one by one", {
   genes <- rownames(data$counts)
-  embryo_only <- fit_edger(data$counts, data$metadata, "edger", edger_settings(variance_model = "embryo"), genes)
+  embryo_only <- fit_edger(data$counts, data$metadata, edger_settings(cell_dispersion = FALSE, gene_filter = "supplied"), genes)
   expect_null(embryo_only$cell_variance)
   expect_true(all(embryo_only$results$eligible))
   # Without the cell part, its variability is counted between embryos.
@@ -71,7 +71,7 @@ test_that("an untestable comparison returns a fit that says why", {
 test_that("fewer than 20 supplied genes: priors from all genes, with a warning", {
   few <- rownames(data$counts)[1:15]
   expect_warning(
-    fit <- fit_edger(data$counts, data$metadata, "edger", edger_settings(variance_model = "cell_embryo"), few),
+    fit <- fit_edger(data$counts, data$metadata, edger_settings(gene_filter = "supplied"), few),
     "Only 15 supplied genes"
   )
   expect_true(fit$priors$used_all_genes_instead)
@@ -87,7 +87,7 @@ test_that("a gene whose fit did not converge is never a discovery", {
   statistics <- data.frame(gene_id = rownames(data$counts)[1:3], p_value = c(1e-9, 1e-9, NaN),
                            converged = c(TRUE, FALSE, FALSE))
   inference <- list(statistics = statistics, not_fitted_reason = rep("no UMIs", 3))
-  settings <- edger_resolve_settings("edger_improved", edger_settings(gene_filter = "none"))
+  settings <- edger_resolve_settings(edger_settings(gene_filter = "none"))
   results <- edger_make_results(inputs, inference, settings, NULL)
   expect_equal(results$eligible, c(TRUE, FALSE, FALSE))
   expect_equal(results$not_tested_reason[2:3], rep("fit did not converge", 2))
@@ -152,7 +152,7 @@ test_that("original edgeR reports genes without a finite p-value like the improv
     test
   }, copy)
   genes <- rownames(data$counts)
-  expect_warning(fit <- copy$fit_edger(data$counts, data$metadata, "edger", supplied_genes = genes),
+  expect_warning(fit <- copy$fit_edger(data$counts, data$metadata, original_edger(), supplied_genes = genes),
                  "did not converge for 1 genes")
   expect_equal(fit$diagnostics$genes_not_converged, genes[3])
   expect_equal(fit$results$not_tested_reason[3], "fit did not converge")

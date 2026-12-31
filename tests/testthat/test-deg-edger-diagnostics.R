@@ -105,6 +105,6 @@ test_that("few UMIs give an empty panel or a clear message", {
   expect_equal(nrow(draw(few, min_umis = 1)$cell$evidence), 0)
   expect_error(draw(few), "at least 10 UMIs")
   expect_error(draw(fit, min_umis = 1e9), "No fitted gene")
-  original <- fit_edger(data$counts, data$metadata, "edger", supplied_genes = rownames(data$counts))
+  original <- fit_edger(data$counts, data$metadata, original_edger(), supplied_genes = rownames(data$counts))
   expect_error(draw(original), "no learned dispersions")
 })
