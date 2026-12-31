@@ -4,7 +4,7 @@
 \alias{summary.edger_fit}
 \title{Summarize a fit: what was learned, why genes were not tested, and whether the numerics are sound}
 \usage{
-summary.edger_fit(object, ...)
+\method{summary}{edger_fit}(object, ...)
 }
 \arguments{
 \item{object}{An edger_fit.}

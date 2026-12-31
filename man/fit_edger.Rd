@@ -56,13 +56,14 @@ One call is one cell type in one comparison. The function needs only a count mat
 of cells; it knows nothing about pipelines, single-cell objects or files.
 }
 \details{
-How a gene flows through \code{method = "edger_improved"} (Methods step numbers in brackets):
-\link{1} its UMIs are added up per embryo                              deg_edger_inputs.R
-\link{2} C_g, variability between cells, from its single-cell counts    deg_edger_cell_variance.R
-\link{3} B_g, variability between embryos, from its embryo totals       deg_edger_embryo_variance.R
-(in 2 and 3, noisy genes are pulled toward the learned curve)  deg_edger_learned_prior.R
-\link{4} fold change, likelihood ratio, degrees of freedom, p-value     deg_edger_test.R
-\link{5} is there enough information to test it?                        deg_edger_gene_filter.R
-Benjamini-Hochberg over the tested genes                       this file
-\code{method = "edger"} replaces 2 to 4 by edgeR's own test                deg_edger_quasi_likelihood.R
+\if{html}{\out{<div class="sourceCode">}}\preformatted{How a gene flows through `method = "edger_improved"` (Methods step numbers in brackets):
+  [1] its UMIs are added up per embryo                              deg_edger_inputs.R
+  [2] C_g, variability between cells, from its single-cell counts    deg_edger_cell_variance.R
+  [3] B_g, variability between embryos, from its embryo totals       deg_edger_embryo_variance.R
+      (in 2 and 3, noisy genes are pulled toward the learned curve)  deg_edger_learned_prior.R
+  [4] fold change, likelihood ratio, degrees of freedom, p-value     deg_edger_test.R
+  [5] is there enough information to test it?                        deg_edger_gene_filter.R
+      Benjamini-Hochberg over the tested genes                       this file
+`method = "edger"` replaces 2 to 4 by edgeR's own test                deg_edger_quasi_likelihood.R
+}\if{html}{\out{</div>}}
 }

@@ -4,7 +4,7 @@
 \alias{print.edger_fit}
 \title{Print a short description of a fit}
 \usage{
-print.edger_fit(x, ...)
+\method{print}{edger_fit}(x, ...)
 }
 \arguments{
 \item{x}{An edger_fit.}

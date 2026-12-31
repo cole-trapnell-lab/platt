@@ -6,6 +6,7 @@
 #' One call is one cell type in one comparison. The function needs only a count matrix and a table
 #' of cells; it knows nothing about pipelines, single-cell objects or files.
 #'
+#' ```
 #' How a gene flows through `method = "edger_improved"` (Methods step numbers in brackets):
 #'   [1] its UMIs are added up per embryo                              deg_edger_inputs.R
 #'   [2] C_g, variability between cells, from its single-cell counts    deg_edger_cell_variance.R
@@ -15,6 +16,7 @@
 #'   [5] is there enough information to test it?                        deg_edger_gene_filter.R
 #'       Benjamini-Hochberg over the tested genes                       this file
 #' `method = "edger"` replaces 2 to 4 by edgeR's own test                deg_edger_quasi_likelihood.R
+#' ```
 #'
 #' @param counts Sparse matrix (dgCMatrix) of UMI counts, genes x cells, with gene and cell ids.
 #' @param metadata Data frame, one row per cell in the order of `counts`: `cell`, `embryo`, `group`
@@ -430,6 +432,7 @@ edger_describe_design <- function(embryos, test_embryos, settings) {
 #' @param x An edger_fit.
 #' @param ... Not used.
 #' @return `x`, invisibly.
+#' @method print edger_fit
 #' @exportS3Method print edger_fit
 print.edger_fit <- function(x, ...) {
   embryos <- x$design$embryos
@@ -460,6 +463,7 @@ print.edger_fit <- function(x, ...) {
 #' @param ... Not used.
 #' @return A list of class "summary.edger_fit": `fit`, `priors` (one row per learned dispersion),
 #'   `not_tested` (number of genes per reason), `numerical_checks` and `warnings`.
+#' @method summary edger_fit
 #' @exportS3Method summary edger_fit
 summary.edger_fit <- function(object, ...) {
   prior_row <- function(name) {
@@ -494,6 +498,7 @@ summary.edger_fit <- function(object, ...) {
 #' @param x From summary() of an edger_fit.
 #' @param ... Not used.
 #' @return `x`, invisibly.
+#' @method print summary.edger_fit
 #' @exportS3Method print summary.edger_fit
 print.summary.edger_fit <- function(x, ...) {
   print(x$fit)

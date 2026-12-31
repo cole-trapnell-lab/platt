@@ -4,7 +4,7 @@
 \alias{print.summary.edger_fit}
 \title{Print the summary of a fit}
 \usage{
-print.summary.edger_fit(x, ...)
+\method{print}{summary.edger_fit}(x, ...)
 }
 \arguments{
 \item{x}{From summary() of an edger_fit.}
