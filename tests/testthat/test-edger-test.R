@@ -1,3 +1,7 @@
+# Skips the file where the pinned edgeR and limma are not installed.
+skip_if_not_installed("edgeR")
+skip_if(inherits(try(edger_check_versions(), silent = TRUE), "try-error"), "edgeR 4.4.2 and limma 3.62.2 not installed")
+
 # edger_test(): the same numbers as calling edgeR directly with the documented design, and the cases it declines.
 
 sim_pb <- function(seed = 1, G = 400, batch = rep(c("a", "b", "c"), each = 6), pert = rep(c(TRUE, TRUE, FALSE, FALSE, FALSE, FALSE), 3)) {

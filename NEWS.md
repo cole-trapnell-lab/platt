@@ -1,3 +1,22 @@
+# platt 0.4.0
+
+New `fit_edger()`: edgeR on the embryo totals of one cell type, knockout against
+control, as one self-contained module (`R/deg_edger*.R`, described in
+`dev/DEG_EDGER.md`). Nothing in the default DEG path calls it.
+
+* `method = "edger"`: original edgeR quasi-likelihood test.
+* `method = "edger_improved"`: separate variability between cells and between
+  embryos, each learned across the genes of the cell type, and a gene filter
+  that keeps a gene only if a fourfold change could be detected.
+* The returned fit holds the results, both variances, what was learned, the
+  settings, checks, versions and checksums. `write_edger_fit()`,
+  `read_edger_fit()`, `plot_edger_dispersions()`, `edger_settings()`.
+* `edger_test()` gives the same numbers as before. Its edgeR calls are now the
+  ones `fit_edger()` uses, so there is one edgeR fit in the package.
+* **The edgeR tests now stop unless edgeR is 4.4.2 and limma 3.62.2.** Other
+  versions give different p-values. Their tests are skipped where these versions
+  are not installed.
+
 # platt 0.3.2
 
 * New `deg_batch_groups()`: the collection-batch label to fit each embryo of a

@@ -6,7 +6,8 @@
 # legacy = FALSE), glmQLFTest on the perturbation coefficient. Batch columns that are aliased are dropped by a pivoted
 # QR; if the perturbation column itself is aliased (no control embryo shares a batch with a perturbed one) or no
 # residual degrees of freedom remain, the cell type is not tested. edgeR's own methods are used unchanged.
-# As in the 2026-12-16 evaluation code (batchterm/run_unit.R).
+# As in the 2026-12-16 evaluation code (batchterm/run_unit.R). The edgeR calls themselves are in
+# edger_test_quasi_likelihood() (deg_edger_quasi_likelihood.R), which fit_edger(method = "edger") uses as well.
 
 #' edgeR quasi-likelihood test, optionally with a collection batch term, for one cell type
 #'
@@ -21,6 +22,7 @@
 #' @keywords internal
 edger_test <- function(counts, lib_size, perturbed, batch = NULL) {
   if (!requireNamespace("edgeR", quietly = TRUE)) stop("edger_test needs the edgeR package (Bioconductor)")
+  edger_check_versions()
   Y <- as.matrix(counts)
   perturbed <- as.logical(perturbed)
   stopifnot(ncol(Y) == length(lib_size), ncol(Y) == length(perturbed), !anyNA(perturbed),
@@ -54,10 +56,8 @@ edger_test <- function(counts, lib_size, perturbed, batch = NULL) {
   Dm <- Dm[, kc, drop = FALSE]
   k <- rowSums(Y) > 0
   if (!any(k)) return(out)
-  fit <- edgeR::glmQLFit(edgeR::DGEList(Y[k, , drop = FALSE], lib.size = lib_size), Dm, robust = TRUE, legacy = FALSE)
-  tt <- edgeR::glmQLFTest(fit, coef = ncol(Dm))$table
-  i <- match(rownames(tt), ids)
-  out$log2fc[i] <- tt$logFC; out$p_value[i] <- tt$PValue; out$status[i] <- "tested"
+  tt <- edger_test_quasi_likelihood(Y[k, , drop = FALSE], data.frame(total_umis = lib_size), Dm)$table
+  out$log2fc[k] <- tt$log2_fold_change; out$p_value[k] <- tt$p_value; out$status[k] <- "tested"
   attr(out, "design") <- colnames(Dm)
   out
 }
